@@ -22,6 +22,7 @@ fn main() -> eframe::Result<()> {
         eframe::NativeOptions::default(),
         Box::new(move |cc| {
             install_unicode_font(&cc.egui_ctx);
+            egui_extras::install_image_loaders(&cc.egui_ctx);
             Ok(Box::new(app::OfficeApp::new(
                 cc.egui_ctx.clone(),
                 initial_file,

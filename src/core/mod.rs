@@ -10,6 +10,7 @@ use std::path::Path;
 pub enum Document {
     Spreadsheet(xlsx::Spreadsheet),
     Text(docx::TextDocument),
+    Presentation(pptx::Presentation),
 }
 
 pub fn load(path: &Path) -> Result<Document, String> {
@@ -21,6 +22,7 @@ pub fn load(path: &Path) -> Result<Document, String> {
     match extension.as_str() {
         "xlsx" | "xls" | "ods" | "csv" => xlsx::read(path).map(Document::Spreadsheet),
         "docx" => docx::read(path).map(Document::Text),
-        _ => Err("Unsupported file type. Open a spreadsheet or DOCX file.".into()),
+        "pptx" => pptx::read(path).map(Document::Presentation),
+        _ => Err("Unsupported file type. Open a spreadsheet, DOCX, or PPTX file.".into()),
     }
 }

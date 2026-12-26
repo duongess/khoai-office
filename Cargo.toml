@@ -15,7 +15,8 @@ assets = [
 [dependencies]
 eframe = "0.31"
 egui = "0.31"
-egui_extras = "0.31"
+egui_extras = { version = "0.31", features = ["image", "gif", "webp"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "bmp"] }
 rfd = "0.15"
 open = "5.3"
 calamine = "0.28"

@@ -1,4 +1,4 @@
-use crate::core::{self, cloud, Document};
+use crate::core::{self, cloud, xlsx::ExportFormat, Document};
 use crate::ui;
 use eframe::egui;
 use std::path::PathBuf;
@@ -22,6 +22,7 @@ enum TaskResult {
         success: &'static str,
         result: Result<(), String>,
     },
+    Exported(Result<Option<PathBuf>, String>),
 }
 
 pub struct OfficeApp {
@@ -30,7 +31,7 @@ pub struct OfficeApp {
     receiver: Receiver<TaskResult>,
     current_file: Option<PathBuf>,
     document: Option<Document>,
-    selected_sheet: usize,
+    viewer: ui::viewer::ViewerState,
     tab: Tab,
     status: String,
     loading: bool,
@@ -48,7 +49,7 @@ impl OfficeApp {
             receiver,
             current_file: None,
             document: None,
-            selected_sheet: 0,
+            viewer: ui::viewer::ViewerState::default(),
             tab: Tab::Viewer,
             status: "Ready".into(),
             loading: false,
@@ -65,7 +66,7 @@ impl OfficeApp {
     fn load_file(&mut self, path: PathBuf) {
         self.current_file = Some(path.clone());
         self.document = None;
-        self.selected_sheet = 0;
+        self.viewer = ui::viewer::ViewerState::default();
         self.tab = Tab::Viewer;
         self.loading = true;
         self.load_id = self.load_id.wrapping_add(1);
@@ -87,7 +88,10 @@ impl OfficeApp {
         let ctx = self.ctx.clone();
         std::thread::spawn(move || {
             let path = rfd::FileDialog::new()
-                .add_filter("Office documents", &["xlsx", "xls", "ods", "csv", "docx"])
+                .add_filter(
+                    "Office documents",
+                    &["xlsx", "xls", "ods", "csv", "docx", "pptx"],
+                )
                 .pick_file();
             let _ = sender.send(TaskResult::Picked(path));
             ctx.request_repaint();
@@ -105,6 +109,80 @@ impl OfficeApp {
         std::thread::spawn(move || {
             let result = action();
             let _ = sender.send(TaskResult::Action { success, result });
+            ctx.request_repaint();
+        });
+    }
+
+    fn export_selected_sheet(&mut self, format: ExportFormat) {
+        let (Some(path), Some(Document::Spreadsheet(workbook))) =
+            (&self.current_file, &self.document)
+        else {
+            return;
+        };
+        let Some(sheet) = workbook.sheets.get(self.viewer.selected_sheet).cloned() else {
+            return;
+        };
+        let input_path = path.clone();
+        let file_name = format!(
+            "{}.{}",
+            path.file_stem().unwrap_or_default().to_string_lossy(),
+            format.extension()
+        );
+        let sender = self.sender.clone();
+        let ctx = self.ctx.clone();
+        self.status = format!(
+            "Choose a {} export path",
+            format.extension().to_ascii_uppercase()
+        );
+        std::thread::spawn(move || {
+            let selected = rfd::FileDialog::new()
+                .add_filter(
+                    format.extension().to_ascii_uppercase(),
+                    &[format.extension()],
+                )
+                .set_file_name(file_name)
+                .save_file();
+            let result = selected
+                .map(|mut output| {
+                    if output.extension().is_none() {
+                        output.set_extension(format.extension());
+                    }
+                    if !output
+                        .extension()
+                        .is_some_and(|ext| ext.eq_ignore_ascii_case(format.extension()))
+                    {
+                        return Err(format!("Choose a .{} file", format.extension()));
+                    }
+                    core::xlsx::export_sheet(&sheet, &input_path, &output, format)?;
+                    Ok(output)
+                })
+                .transpose();
+            let _ = sender.send(TaskResult::Exported(result));
+            ctx.request_repaint();
+        });
+    }
+
+    fn save_media(&mut self, index: usize) {
+        let Some(Document::Presentation(presentation)) = &self.document else {
+            return;
+        };
+        let Some(media) = presentation.media.get(index).cloned() else {
+            return;
+        };
+        let file_name = media.path.rsplit('/').next().unwrap_or("media").to_owned();
+        let sender = self.sender.clone();
+        let ctx = self.ctx.clone();
+        self.status = "Choose a path for the embedded file".into();
+        std::thread::spawn(move || {
+            let result = rfd::FileDialog::new()
+                .set_file_name(file_name)
+                .save_file()
+                .map(|output| {
+                    core::pptx::export_media(&media, &output)?;
+                    Ok(output)
+                })
+                .transpose();
+            let _ = sender.send(TaskResult::Exported(result));
             ctx.request_repaint();
         });
     }
@@ -140,6 +218,13 @@ impl OfficeApp {
                     self.status = match result {
                         Ok(()) => success.into(),
                         Err(error) => format!("Could not open: {error}"),
+                    };
+                }
+                TaskResult::Exported(result) => {
+                    self.status = match result {
+                        Ok(Some(path)) => format!("Exported {}", path.display()),
+                        Ok(None) => "Export canceled".into(),
+                        Err(error) => format!("Could not export: {error}"),
                     };
                 }
             }
@@ -224,13 +309,22 @@ impl eframe::App for OfficeApp {
         });
 
         egui::CentralPanel::default().show(ctx, |ui| match self.tab {
-            Tab::Viewer => ui::viewer::show(
-                ui,
-                self.current_file.as_deref(),
-                self.document.as_ref(),
-                &mut self.selected_sheet,
-                self.loading,
-            ),
+            Tab::Viewer => {
+                if let Some(action) = ui::viewer::show(
+                    ui,
+                    self.current_file.as_deref(),
+                    self.document.as_ref(),
+                    &mut self.viewer,
+                    self.loading,
+                ) {
+                    match action {
+                        ui::viewer::ViewerAction::ExportSheet(format) => {
+                            self.export_selected_sheet(format)
+                        }
+                        ui::viewer::ViewerAction::SaveMedia(index) => self.save_media(index),
+                    }
+                }
+            }
             Tab::Tools => ui::tools::show(ui),
             Tab::Settings => ui::settings::show(ui),
         });
