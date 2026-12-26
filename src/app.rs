@@ -1,4 +1,4 @@
-use crate::core::{self, cloud, xlsx::ExportFormat, Document};
+use crate::core::{self, cloud, converter, xlsx::ExportFormat, Document};
 use crate::ui;
 use eframe::egui;
 use std::path::PathBuf;
@@ -16,13 +16,29 @@ enum TaskResult {
     Loaded {
         id: u64,
         path: PathBuf,
-        result: Result<Document, String>,
+        result: Result<(Document, ui::tools::DocumentInfo), String>,
     },
     Action {
         success: &'static str,
         result: Result<(), String>,
     },
     Exported(Result<Option<PathBuf>, String>),
+    ToolExported {
+        id: u64,
+        result: Result<Option<PathBuf>, String>,
+    },
+    Extracted {
+        id: u64,
+        result: Result<Option<(usize, PathBuf)>, String>,
+    },
+    Converted {
+        id: u64,
+        result: Result<Option<PathBuf>, String>,
+    },
+    ToolStarted {
+        id: u64,
+        status: &'static str,
+    },
 }
 
 pub struct OfficeApp {
@@ -31,6 +47,7 @@ pub struct OfficeApp {
     receiver: Receiver<TaskResult>,
     current_file: Option<PathBuf>,
     document: Option<Document>,
+    document_info: Option<ui::tools::DocumentInfo>,
     viewer: ui::viewer::ViewerState,
     tab: Tab,
     status: String,
@@ -38,6 +55,8 @@ pub struct OfficeApp {
     choosing_file: bool,
     cloud_dialog: bool,
     load_id: u64,
+    tools_busy: bool,
+    extraction_count: Option<usize>,
 }
 
 impl OfficeApp {
@@ -49,6 +68,7 @@ impl OfficeApp {
             receiver,
             current_file: None,
             document: None,
+            document_info: None,
             viewer: ui::viewer::ViewerState::default(),
             tab: Tab::Viewer,
             status: "Ready".into(),
@@ -56,6 +76,8 @@ impl OfficeApp {
             choosing_file: false,
             cloud_dialog: false,
             load_id: 0,
+            tools_busy: false,
+            extraction_count: None,
         };
         if let Some(path) = initial_file {
             app.load_file(path);
@@ -66,6 +88,9 @@ impl OfficeApp {
     fn load_file(&mut self, path: PathBuf) {
         self.current_file = Some(path.clone());
         self.document = None;
+        self.document_info = None;
+        self.extraction_count = None;
+        self.tools_busy = false;
         self.viewer = ui::viewer::ViewerState::default();
         self.tab = Tab::Viewer;
         self.loading = true;
@@ -75,7 +100,10 @@ impl OfficeApp {
         let sender = self.sender.clone();
         let ctx = self.ctx.clone();
         std::thread::spawn(move || {
-            let result = core::load(&path);
+            let result = core::load(&path).map(|document| {
+                let info = ui::tools::DocumentInfo::from_document(&path, &document);
+                (document, info)
+            });
             let _ = sender.send(TaskResult::Loaded { id, path, result });
             ctx.request_repaint();
         });
@@ -114,6 +142,9 @@ impl OfficeApp {
     }
 
     fn export_selected_sheet(&mut self, format: ExportFormat) {
+        if self.tools_busy {
+            return;
+        }
         let (Some(path), Some(Document::Spreadsheet(workbook))) =
             (&self.current_file, &self.document)
         else {
@@ -130,6 +161,8 @@ impl OfficeApp {
         );
         let sender = self.sender.clone();
         let ctx = self.ctx.clone();
+        let id = self.load_id;
+        self.tools_busy = true;
         self.status = format!(
             "Choose a {} export path",
             format.extension().to_ascii_uppercase()
@@ -157,7 +190,66 @@ impl OfficeApp {
                     Ok(output)
                 })
                 .transpose();
-            let _ = sender.send(TaskResult::Exported(result));
+            let _ = sender.send(TaskResult::ToolExported { id, result });
+            ctx.request_repaint();
+        });
+    }
+
+    fn extract_images(&mut self) {
+        if self.tools_busy {
+            return;
+        }
+        let Some(path) = self.current_file.clone() else {
+            return;
+        };
+        self.tools_busy = true;
+        self.extraction_count = None;
+        self.status = "Choose a folder for embedded images".into();
+        let id = self.load_id;
+        let sender = self.sender.clone();
+        let ctx = self.ctx.clone();
+        std::thread::spawn(move || {
+            let result = rfd::FileDialog::new()
+                .pick_folder()
+                .map(|folder| {
+                    let _ = sender.send(TaskResult::ToolStarted {
+                        id,
+                        status: "Extracting embedded images...",
+                    });
+                    ctx.request_repaint();
+                    core::extract_images(&path, &folder).map(|count| (count, folder))
+                })
+                .transpose();
+            let _ = sender.send(TaskResult::Extracted { id, result });
+            ctx.request_repaint();
+        });
+    }
+
+    fn convert_pdf(&mut self) {
+        if self.tools_busy {
+            return;
+        }
+        let Some(path) = self.current_file.clone() else {
+            return;
+        };
+        self.tools_busy = true;
+        self.status = "Choose a folder for the PDF".into();
+        let id = self.load_id;
+        let sender = self.sender.clone();
+        let ctx = self.ctx.clone();
+        std::thread::spawn(move || {
+            let result = rfd::FileDialog::new()
+                .pick_folder()
+                .map(|folder| {
+                    let _ = sender.send(TaskResult::ToolStarted {
+                        id,
+                        status: "Converting to PDF...",
+                    });
+                    ctx.request_repaint();
+                    converter::convert_to_pdf(&path, &folder)
+                })
+                .transpose();
+            let _ = sender.send(TaskResult::Converted { id, result });
             ctx.request_repaint();
         });
     }
@@ -205,8 +297,9 @@ impl OfficeApp {
                     }
                     self.loading = false;
                     match result {
-                        Ok(document) => {
+                        Ok((document, info)) => {
                             self.document = Some(document);
+                            self.document_info = Some(info);
                             self.status = format!("Opened {}", path.display());
                         }
                         Err(error) => {
@@ -226,6 +319,47 @@ impl OfficeApp {
                         Ok(None) => "Export canceled".into(),
                         Err(error) => format!("Could not export: {error}"),
                     };
+                }
+                TaskResult::ToolExported { id, result } => {
+                    if id != self.load_id {
+                        continue;
+                    }
+                    self.tools_busy = false;
+                    self.status = match result {
+                        Ok(Some(path)) => format!("Exported {}", path.display()),
+                        Ok(None) => "Export canceled".into(),
+                        Err(error) => format!("Could not export: {error}"),
+                    };
+                }
+                TaskResult::Extracted { id, result } => {
+                    if id != self.load_id {
+                        continue;
+                    }
+                    self.tools_busy = false;
+                    self.status = match result {
+                        Ok(Some((count, folder))) => {
+                            self.extraction_count = Some(count);
+                            format!("Extracted {count} images to {}", folder.display())
+                        }
+                        Ok(None) => "Image extraction canceled".into(),
+                        Err(error) => format!("Could not extract images: {error}"),
+                    };
+                }
+                TaskResult::Converted { id, result } => {
+                    if id != self.load_id {
+                        continue;
+                    }
+                    self.tools_busy = false;
+                    self.status = match result {
+                        Ok(Some(path)) => format!("Created PDF {}", path.display()),
+                        Ok(None) => "PDF conversion canceled".into(),
+                        Err(error) => format!("Could not convert to PDF: {error}"),
+                    };
+                }
+                TaskResult::ToolStarted { id, status } => {
+                    if id == self.load_id {
+                        self.status = status.into();
+                    }
                 }
             }
         }
@@ -325,7 +459,26 @@ impl eframe::App for OfficeApp {
                     }
                 }
             }
-            Tab::Tools => ui::tools::show(ui),
+            Tab::Tools => {
+                if let Some(action) = ui::tools::show(
+                    ui,
+                    self.current_file.as_deref(),
+                    self.document.as_ref(),
+                    self.document_info.as_ref(),
+                    self.viewer.selected_sheet,
+                    self.extraction_count,
+                    self.tools_busy,
+                    self.loading,
+                ) {
+                    match action {
+                        ui::tools::ToolAction::ExportSheet(format) => {
+                            self.export_selected_sheet(format)
+                        }
+                        ui::tools::ToolAction::ExtractImages => self.extract_images(),
+                        ui::tools::ToolAction::ConvertPdf => self.convert_pdf(),
+                    }
+                }
+            }
             Tab::Settings => ui::settings::show(ui),
         });
         self.show_cloud_dialog(ctx);
