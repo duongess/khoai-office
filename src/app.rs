@@ -1,4 +1,4 @@
-use crate::core::{self, cloud, converter, xlsx::ExportFormat, Document};
+use crate::core::{self, auth, cloud, converter, xlsx::ExportFormat, Document};
 use crate::ui;
 use eframe::egui;
 use std::path::PathBuf;
@@ -39,6 +39,18 @@ enum TaskResult {
         id: u64,
         status: &'static str,
     },
+    AccountsChecked([Result<bool, String>; 2]),
+    AccountChanged {
+        provider: auth::Provider,
+        connect: bool,
+        upload_after: Option<PathBuf>,
+        result: Result<(), String>,
+    },
+    CloudUploaded {
+        provider: auth::Provider,
+        path: PathBuf,
+        result: Result<(), String>,
+    },
 }
 
 pub struct OfficeApp {
@@ -54,6 +66,13 @@ pub struct OfficeApp {
     loading: bool,
     choosing_file: bool,
     cloud_dialog: bool,
+    cloud_file: Option<PathBuf>,
+    cloud_error: Option<String>,
+    accounts: [ui::settings::AccountState; 2],
+    account_busy: [bool; 2],
+    checking_accounts: bool,
+    pending_cloud: Option<PathBuf>,
+    cloud_busy: bool,
     load_id: u64,
     tools_busy: bool,
     extraction_count: Option<usize>,
@@ -75,6 +94,16 @@ impl OfficeApp {
             loading: false,
             choosing_file: false,
             cloud_dialog: false,
+            cloud_file: None,
+            cloud_error: None,
+            accounts: [
+                ui::settings::AccountState::Unknown,
+                ui::settings::AccountState::Unknown,
+            ],
+            account_busy: [false; 2],
+            checking_accounts: false,
+            pending_cloud: None,
+            cloud_busy: false,
             load_id: 0,
             tools_busy: false,
             extraction_count: None,
@@ -86,6 +115,9 @@ impl OfficeApp {
     }
 
     fn load_file(&mut self, path: PathBuf) {
+        self.cloud_dialog = false;
+        self.cloud_file = None;
+        self.pending_cloud = None;
         self.current_file = Some(path.clone());
         self.document = None;
         self.document_info = None;
@@ -139,6 +171,93 @@ impl OfficeApp {
             let _ = sender.send(TaskResult::Action { success, result });
             ctx.request_repaint();
         });
+    }
+
+    fn refresh_accounts(&mut self) {
+        if self.checking_accounts || self.account_busy.iter().any(|busy| *busy) {
+            return;
+        }
+        self.checking_accounts = true;
+        self.accounts = [
+            ui::settings::AccountState::Checking,
+            ui::settings::AccountState::Checking,
+        ];
+        let sender = self.sender.clone();
+        let ctx = self.ctx.clone();
+        std::thread::spawn(move || {
+            let results = [
+                auth::is_connected(auth::Provider::GoogleDrive),
+                auth::is_connected(auth::Provider::Microsoft365),
+            ];
+            let _ = sender.send(TaskResult::AccountsChecked(results));
+            ctx.request_repaint();
+        });
+    }
+
+    fn change_account(
+        &mut self,
+        provider: auth::Provider,
+        connect: bool,
+        upload_after: Option<PathBuf>,
+    ) {
+        let index = provider.index();
+        if self.account_busy[index] {
+            return;
+        }
+        self.account_busy[index] = true;
+        self.status = if connect {
+            format!("Connecting {}...", provider.name())
+        } else {
+            format!("Disconnecting {}...", provider.name())
+        };
+        let sender = self.sender.clone();
+        let ctx = self.ctx.clone();
+        std::thread::spawn(move || {
+            let result = if connect {
+                auth::connect(provider)
+            } else {
+                auth::disconnect(provider)
+            };
+            let _ = sender.send(TaskResult::AccountChanged {
+                provider,
+                connect,
+                upload_after,
+                result,
+            });
+            ctx.request_repaint();
+        });
+    }
+
+    fn start_upload(&mut self, provider: auth::Provider, path: PathBuf) {
+        if self.cloud_busy {
+            return;
+        }
+        self.cloud_busy = true;
+        self.cloud_dialog = false;
+        self.cloud_file = Some(path.clone());
+        self.cloud_error = None;
+        self.status = format!("Uploading {} to {}...", path.display(), provider.name());
+        let sender = self.sender.clone();
+        let ctx = self.ctx.clone();
+        std::thread::spawn(move || {
+            let result = cloud::upload(provider, &path).and_then(|url| {
+                open::that(url).map_err(|error| format!("Could not open cloud editor: {error}"))
+            });
+            let _ = sender.send(TaskResult::CloudUploaded {
+                provider,
+                path,
+                result,
+            });
+            ctx.request_repaint();
+        });
+    }
+
+    fn edit_on_cloud(&mut self) {
+        self.cloud_file = self.current_file.clone();
+        self.pending_cloud = self.current_file.clone();
+        self.cloud_error = None;
+        self.refresh_accounts();
+        self.status = "Checking cloud accounts...".into();
     }
 
     fn export_selected_sheet(&mut self, format: ExportFormat) {
@@ -361,6 +480,92 @@ impl OfficeApp {
                         self.status = status.into();
                     }
                 }
+                TaskResult::AccountsChecked(results) => {
+                    self.checking_accounts = false;
+                    for (index, result) in results.into_iter().enumerate() {
+                        self.accounts[index] = match result {
+                            Ok(true) => ui::settings::AccountState::Connected,
+                            Ok(false) => ui::settings::AccountState::Disconnected,
+                            Err(error) => ui::settings::AccountState::Error(error),
+                        };
+                    }
+                    if let Some(path) = self.pending_cloud.take() {
+                        let connected: Vec<_> = auth::Provider::ALL
+                            .into_iter()
+                            .filter(|provider| {
+                                matches!(
+                                    self.accounts[provider.index()],
+                                    ui::settings::AccountState::Connected
+                                )
+                            })
+                            .collect();
+                        if connected.len() == 1 {
+                            self.start_upload(connected[0], path);
+                        } else {
+                            self.cloud_dialog = true;
+                            self.status = if connected.is_empty() {
+                                "Choose an account to connect or open a cloud editor".into()
+                            } else {
+                                "Choose a cloud editor".into()
+                            };
+                        }
+                    }
+                }
+                TaskResult::AccountChanged {
+                    provider,
+                    connect,
+                    upload_after,
+                    result,
+                } => {
+                    self.account_busy[provider.index()] = false;
+                    match result {
+                        Ok(()) => {
+                            self.accounts[provider.index()] = if connect {
+                                ui::settings::AccountState::Connected
+                            } else {
+                                ui::settings::AccountState::Disconnected
+                            };
+                            self.status = if connect {
+                                format!("Connected {}", provider.name())
+                            } else {
+                                format!("Disconnected {}", provider.name())
+                            };
+                            if connect {
+                                if let Some(path) = upload_after {
+                                    self.start_upload(provider, path);
+                                }
+                            }
+                        }
+                        Err(error) => {
+                            self.accounts[provider.index()] =
+                                ui::settings::AccountState::Error(error.clone());
+                            self.status = error.clone();
+                            if upload_after.is_some() {
+                                self.cloud_error = Some(error);
+                                self.cloud_dialog = true;
+                            }
+                        }
+                    }
+                }
+                TaskResult::CloudUploaded {
+                    provider,
+                    path,
+                    result,
+                } => {
+                    self.cloud_busy = false;
+                    match result {
+                        Ok(()) => {
+                            self.status =
+                                format!("Opened {} in {}", path.display(), provider.name())
+                        }
+                        Err(error) => {
+                            self.status = format!("Could not edit on {}: {error}", provider.name());
+                            self.cloud_file = Some(path);
+                            self.cloud_error = Some(error);
+                            self.cloud_dialog = true;
+                        }
+                    }
+                }
             }
         }
     }
@@ -374,28 +579,54 @@ impl OfficeApp {
         egui::Window::new("Edit on Cloud")
             .open(&mut visible)
             .show(ctx, |ui| {
-                ui.label("Open a cloud editor, then upload the current file there.");
-                if ui.button("Google Drive").clicked() {
-                    self.spawn_action("Opened Google Drive", || {
-                        cloud::open_fallback(cloud::Provider::GoogleDrive)
-                    });
-                    close = true;
+                if let Some(error) = &self.cloud_error {
+                    ui.label(error);
+                    ui.add_space(8.0);
                 }
-                if ui.button("Microsoft 365").clicked() {
-                    self.spawn_action("Opened Microsoft 365", || {
-                        cloud::open_fallback(cloud::Provider::Microsoft365)
-                    });
-                    close = true;
+                ui.label("Upload a copy to edit in the browser.");
+                if let Some(path) = &self.cloud_file {
+                    ui.label(path.display().to_string());
                 }
-                if ui.button("Reveal File Folder").clicked() {
-                    if let Some(path) = &self.current_file {
-                        let folder = path.parent().map(PathBuf::from);
-                        self.spawn_action("Opened file folder", move || {
-                            let folder = folder.ok_or("File has no parent folder")?;
-                            open::that(folder).map_err(|error| error.to_string())
-                        });
+                for provider in auth::Provider::ALL {
+                    let index = provider.index();
+                    let connected =
+                        matches!(self.accounts[index], ui::settings::AccountState::Connected);
+                    let label = if connected {
+                        format!("Upload to {}", provider.name())
+                    } else {
+                        format!("Connect {}", provider.name())
+                    };
+                    if ui
+                        .add_enabled(
+                            !self.account_busy[index] && !self.cloud_busy,
+                            egui::Button::new(label),
+                        )
+                        .clicked()
+                    {
+                        if connected {
+                            if let Some(path) = self.cloud_file.clone() {
+                                self.start_upload(provider, path);
+                            }
+                        } else {
+                            self.change_account(provider, true, self.cloud_file.clone());
+                        }
+                        close = true;
                     }
-                    close = true;
+                }
+                ui.separator();
+                ui.label("Manual upload");
+                for provider in auth::Provider::ALL {
+                    if ui
+                        .button(format!("Open {} and file folder", provider.name()))
+                        .clicked()
+                    {
+                        if let Some(path) = self.cloud_file.clone() {
+                            self.spawn_action("Opened cloud editor and file folder", move || {
+                                cloud::open_fallback_for_file(provider, &path)
+                            });
+                        }
+                        close = true;
+                    }
                 }
             });
         self.cloud_dialog = visible && !close;
@@ -416,10 +647,13 @@ impl eframe::App for OfficeApp {
                 }
                 let has_file = self.current_file.is_some();
                 if ui
-                    .add_enabled(has_file, egui::Button::new("Edit on Cloud"))
+                    .add_enabled(
+                        has_file && !self.cloud_busy && !self.account_busy.iter().any(|busy| *busy),
+                        egui::Button::new("Edit on Cloud"),
+                    )
                     .clicked()
                 {
-                    self.cloud_dialog = true;
+                    self.edit_on_cloud();
                 }
                 if ui
                     .add_enabled(has_file, egui::Button::new("Open in Local App"))
@@ -441,6 +675,15 @@ impl eframe::App for OfficeApp {
         egui::TopBottomPanel::bottom("status").show(ctx, |ui| {
             ui.label(&self.status);
         });
+
+        if self.tab == Tab::Settings
+            && self
+                .accounts
+                .iter()
+                .any(|state| matches!(state, ui::settings::AccountState::Unknown))
+        {
+            self.refresh_accounts();
+        }
 
         egui::CentralPanel::default().show(ctx, |ui| match self.tab {
             Tab::Viewer => {
@@ -479,7 +722,19 @@ impl eframe::App for OfficeApp {
                     }
                 }
             }
-            Tab::Settings => ui::settings::show(ui),
+            Tab::Settings => {
+                if let Some(action) = ui::settings::show(ui, &self.accounts, &self.account_busy) {
+                    match action {
+                        ui::settings::AccountAction::Connect(provider) => {
+                            self.change_account(provider, true, None)
+                        }
+                        ui::settings::AccountAction::Disconnect(provider) => {
+                            self.change_account(provider, false, None)
+                        }
+                        ui::settings::AccountAction::Refresh => self.refresh_accounts(),
+                    }
+                }
+            }
         });
         self.show_cloud_dialog(ctx);
     }

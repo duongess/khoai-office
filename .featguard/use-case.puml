@@ -1,0 +1,7 @@
+@startuml
+' FEATGUARD_PLACEHOLDER: Replace with the repository's real use cases.
+title Use Case Diagram (Starter)
+actor Developer
+usecase "Describe repository behavior" as DescribeBehavior
+Developer --> DescribeBehavior
+@enduml
