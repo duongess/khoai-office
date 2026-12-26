@@ -1,3 +1,9 @@
+[package]
+name = "khoai-office"
+version = "0.1.0"
+edition = "2021"
+
+# Phan metadata de cargo-deb dong goi file .deb
 [package.metadata.deb]
 maintainer = "duongess"
 depends = "$auto"
@@ -5,7 +11,6 @@ section = "utility"
 priority = "optional"
 assets = [
     ["target/release/khoai-office", "usr/bin/", "755"],
-    ["README.md", "usr/share/doc/khoai-office/README", "644"],
 ]
 
 [dependencies]
