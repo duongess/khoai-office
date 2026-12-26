@@ -1,7 +1,52 @@
 @startuml
-' FEATGUARD_PLACEHOLDER: Replace with the repository's real use cases.
-title Use Case Diagram (Starter)
+title khoai-office use cases
+left to right direction
+actor "Desktop user" as User
 actor Developer
-usecase "Describe repository behavior" as DescribeBehavior
-Developer --> DescribeBehavior
+actor "OS keyring" as Keyring
+actor Browser
+actor "Google OAuth and Drive" as Google
+actor "Microsoft identity and OneDrive" as Microsoft
+actor LibreOffice
+actor "Local application" as LocalApp
+actor "GitHub Actions" as CI
+rectangle "khoai-office" {
+ usecase "Open and preview document" as Open
+ usecase "Browse and search" as Search
+ usecase "Inspect document statistics" as Info
+ usecase "Export sheet to CSV or JSON" as Export
+ usecase "Extract embedded images" as Extract
+ usecase "Convert to PDF" as PDF
+ usecase "Save presentation media" as Save
+ usecase "Manage cloud accounts" as Accounts
+ usecase "Edit copy on cloud" as Edit
+ usecase "Open cloud and folder for manual upload" as Manual
+ usecase "Open in local app" as Local
+ usecase "Configure public OAuth client IDs" as Configure
+ usecase "Test, package, and release" as Release
+}
+User --> Open
+User --> Search
+User --> Info
+User --> Export
+User --> Extract
+User --> PDF
+User --> Save
+User --> Accounts
+User --> Edit
+User --> Manual
+User --> Local
+Developer --> Configure
+Developer --> Release
+Accounts --> Keyring
+Accounts --> Browser
+Accounts --> Google
+Accounts --> Microsoft
+Edit --> Google
+Edit --> Microsoft
+Edit --> Browser
+Manual --> Browser
+PDF --> LibreOffice
+Local --> LocalApp
+Release --> CI
 @enduml

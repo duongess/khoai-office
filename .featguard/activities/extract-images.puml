@@ -1,0 +1,24 @@
+@startuml
+title Extract embedded Office images
+start
+:Open DOCX PPTX or XLSX file;
+:Choose Extract Images in Tools;
+:Pick an existing destination folder;
+if (Canceled?) then (yes)
+ :Show canceled status;
+ stop
+endif
+:Choose word/media, ppt/media, or xl/media prefix;
+:Scan entries for allowed image extensions;
+if (Unsafe path, duplicate basename, or existing target?) then (yes)
+ :Report error without replacing files;
+ stop
+endif
+:Create each target with create_new and copy bytes;
+if (Copy fails?) then (yes)
+ :Remove partial target and report error;
+else (no)
+ :Show extracted image count;
+endif
+stop
+@enduml

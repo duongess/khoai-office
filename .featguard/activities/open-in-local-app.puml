@@ -1,0 +1,13 @@
+@startuml
+title Open active file in local application
+start
+:Open or select a local file;
+:Click Open in Local App;
+:Start external open action on a worker thread;
+if (Operating system opens file?) then (yes)
+ :Show success status;
+else (no)
+ :Show open error;
+endif
+stop
+@enduml

@@ -1,4 +1,261 @@
 {
   "version": 1,
-  "features": {}
+  "features": {
+    "build-delivery": {
+      "id": "build-delivery",
+      "name": "Rust build, CI, and Debian release",
+      "description": "Define Rust dependencies, locked builds, Linux CI, Debian packaging, and release publication from the manifest version.",
+      "files": [
+        "Cargo.toml",
+        "Cargo.lock",
+        ".gitignore",
+        ".github/workflows/ci.yml",
+        ".github/workflows/release.yml"
+      ],
+      "dependsOn": [
+        "desktop-shell"
+      ],
+      "invariants": [
+        "The project is a Rust 2021 package named khoai-office with a single native binary and a Cargo lockfile.",
+        "Pull requests and pushes to main run cargo test --locked and cargo build --release --locked on Ubuntu 22.04.",
+        "The release workflow runs on Cargo.toml changes to main or manual dispatch and skips publication if the v\u003cmanifest version\u003e tag already exists.",
+        "The Debian installer packages target/release/khoai-office under usr/bin, is built on Ubuntu 22.04, and must require no GLIBC version newer than 2.35.",
+        "Release validation installs the generated .deb on Debian 12 and invokes khoai-office --help before publishing the installer as a GitHub release asset."
+      ]
+    },
+    "cloud-handoff": {
+      "id": "cloud-handoff",
+      "name": "One-way cloud upload and fallback",
+      "description": "Upload a local file copy to Google Drive or OneDrive, return its browser editor link, or open a manual-upload destination and local folder.",
+      "files": [
+        "src/core/cloud.rs"
+      ],
+      "dependsOn": [
+        "oauth-accounts"
+      ],
+      "invariants": [
+        "Upload requires an existing local file and a provider access token; it reads the file without modifying it.",
+        "Google Drive uses a streaming multipart/related POST to Drive API v3 and requires webViewLink in the response.",
+        "OneDrive uses a streaming PUT to Microsoft Graph with an encoded filename, rename-on-conflict, a 250,000,000-byte direct-upload limit, and requires webUrl in the response.",
+        "The HTTP client times out after 180 seconds and non-success provider responses are errors.",
+        "Manual fallback opens the selected provider page and the local file parent directory when it exists."
+      ]
+    },
+    "desktop-shell": {
+      "id": "desktop-shell",
+      "name": "Desktop application and task orchestration",
+      "description": "Start the native egui application, load optional CLI files, coordinate viewer, tools, settings, cloud editing, and local-app handoff through background tasks.",
+      "files": [
+        "src/main.rs",
+        "src/app.rs",
+        "src/ui/mod.rs"
+      ],
+      "dependsOn": [
+        "document-services",
+        "viewer-ui",
+        "tools-ui",
+        "settings-ui",
+        "cloud-handoff",
+        "oauth-accounts",
+        "pdf-conversion",
+        "spreadsheet-engine",
+        "presentation-engine"
+      ],
+      "invariants": [
+        "The CLI accepts zero or one file argument, prints usage for -h or --help, and exits with status 2 for more than one non-help argument.",
+        "Startup opens the viewer without requiring cloud login and installs an available Unicode-capable system font before displaying the app.",
+        "File picking, document loading, exports, image extraction, PDF conversion, account operations, cloud upload, and external opening run on spawned threads that report through an mpsc channel and request UI repaint.",
+        "Opening a new file resets document, viewer, tools, and pending cloud state; load_id rejects stale load and tool completion events from an older file.",
+        "Edit on Cloud checks accounts lazily, automatically uploads when exactly one provider is connected, offers a choice otherwise, and offers manual upload after connection or upload failure.",
+        "Cloud upload opens the returned editor URL in the default browser; local documents remain unchanged by cloud edits."
+      ]
+    },
+    "document-services": {
+      "id": "document-services",
+      "name": "Document dispatch and image extraction",
+      "description": "Route supported file extensions to parsers and safely extract embedded OOXML images to a user-selected directory.",
+      "files": [
+        "src/core/mod.rs"
+      ],
+      "dependsOn": [
+        "spreadsheet-engine",
+        "text-document-engine",
+        "presentation-engine"
+      ],
+      "invariants": [
+        "Case-insensitive xlsx, xls, ods, and csv extensions dispatch to the spreadsheet reader; docx to text; pptx to slides; all others return an unsupported-type error.",
+        "The Document enum has Spreadsheet, Text, and Presentation variants backed by their parser models.",
+        "Image extraction supports only DOCX word/media, PPTX ppt/media, and XLSX xl/media entries and requires an existing destination directory.",
+        "Extraction rejects empty, dot, dot-dot, or backslash path components, duplicate image basenames, and targets that already exist.",
+        "Only known image extensions are extracted; output uses create_new, and a partially copied target is removed after a copy failure."
+      ]
+    },
+    "feature-guard-governance": {
+      "id": "feature-guard-governance",
+      "name": "Feature Guard maintenance workflow",
+      "description": "Require repository changes to inspect feature context, preserve registered invariants, synchronize the feature graph and diagrams, and pass final validation.",
+      "files": [
+        "AGENTS.md"
+      ],
+      "dependsOn": null,
+      "invariants": [
+        "Every coding request calls inspect_context before editing repository files and reviews owners, dependencies, invariants, and relevant PlantUML diagrams.",
+        "Changes to existing behavior, public contracts, strict invariants, or Use Case and Activity flows require explicit user confirmation before source edits.",
+        "Each changed feature is registered with existing file paths and current dependencies; feature metadata and PlantUML are written in English.",
+        "The final upsert_feature is followed by upsert_uml and a passing finalize_check before completion."
+      ]
+    },
+    "oauth-accounts": {
+      "id": "oauth-accounts",
+      "name": "Optional cloud account authorization",
+      "description": "Connect and disconnect Google Drive and Microsoft OneDrive accounts through public-client OAuth with PKCE and provider-specific keyring credentials.",
+      "files": [
+        "src/core/auth.rs"
+      ],
+      "dependsOn": null,
+      "invariants": [
+        "Google and Microsoft use separate client ID environment variables and separate refresh-token entries under the khoai-office keyring service.",
+        "Authorization uses random state and verifier values, an S256 PKCE challenge, and a temporary loopback callback listener bound to 127.0.0.1:0; Microsoft uses localhost in the redirect URI.",
+        "Only a /callback GET with the expected state and a code is accepted; authorization waits at most 180 seconds.",
+        "Refresh tokens are stored in the OS keyring and rotated when the provider returns a replacement; missing credentials mean disconnected and disconnect tolerates an absent entry.",
+        "Google requests the drive.file scope; Microsoft requests offline_access Files.ReadWrite; token HTTP requests have a 30-second timeout."
+      ]
+    },
+    "pdf-conversion": {
+      "id": "pdf-conversion",
+      "name": "Optional PDF conversion",
+      "description": "Locate a host LibreOffice executable and convert an input document to a new PDF through a temporary staging directory.",
+      "files": [
+        "src/core/converter.rs"
+      ],
+      "dependsOn": null,
+      "invariants": [
+        "Conversion requires an executable soffice or libreoffice found in PATH and runs it with --headless --convert-to pdf --outdir.",
+        "The destination PDF uses the full input file stem plus .pdf and must not already exist.",
+        "Conversion writes to a unique temporary staging directory, copies the staged PDF to a create_new destination, and removes staging afterward.",
+        "A failed conversion or copy reports an error and does not replace an existing destination PDF."
+      ]
+    },
+    "presentation-engine": {
+      "id": "presentation-engine",
+      "name": "PPTX slide and media reading",
+      "description": "Read PPTX slide text, slide-linked media, and embedded media bytes for preview and separate asset saving.",
+      "files": [
+        "src/core/pptx.rs"
+      ],
+      "dependsOn": null,
+      "invariants": [
+        "Only ppt/slides/slideN.xml entries with numeric N become slides, sorted by numeric slide number.",
+        "Slide image relationships are resolved from matching slideN.xml.rels entries; external relationships are excluded.",
+        "Embedded files under ppt/media are collected in sorted path order and held as shared Arc byte slices with content-derived preview URIs.",
+        "Saving an embedded media file uses create_new and never replaces an existing target."
+      ]
+    },
+    "product-reference": {
+      "id": "product-reference",
+      "name": "Product behavior and integration reference",
+      "description": "Document supported formats, read-only behavior, optional cloud setup, desktop tools, and architecture constraints for users and maintainers.",
+      "files": [
+        "README.md",
+        "docs/SPEC.md"
+      ],
+      "dependsOn": [
+        "desktop-shell"
+      ],
+      "invariants": [
+        "The desktop application is read-only for local Office documents; exports write separate outputs and cloud editing never synchronizes changes back to the original.",
+        "Cloud accounts are optional and independent, with public desktop OAuth client IDs supplied through KHOAI_GOOGLE_CLIENT_ID and KHOAI_MICROSOFT_CLIENT_ID.",
+        "Google integration requires Drive API drive.file scope; Microsoft integration requires delegated Files.ReadWrite and a loopback redirect URI.",
+        "LibreOffice is an optional host dependency for PDF conversion, and cloud upload failures offer a manual browser-and-folder handoff."
+      ]
+    },
+    "settings-ui": {
+      "id": "settings-ui",
+      "name": "Cloud account settings",
+      "description": "Display independent account states and emit connect, disconnect, or refresh actions for Google and Microsoft accounts.",
+      "files": [
+        "src/ui/settings.rs"
+      ],
+      "dependsOn": [
+        "oauth-accounts"
+      ],
+      "invariants": [
+        "AccountState distinguishes Unknown, Checking, Connected, Disconnected, and Error.",
+        "The Settings view iterates both providers independently, uses each provider's index for status and busy state, and disables connect or disconnect controls while that provider is busy.",
+        "The Settings view emits AccountAction values; account operations are performed by OfficeApp on background threads."
+      ]
+    },
+    "spreadsheet-engine": {
+      "id": "spreadsheet-engine",
+      "name": "Spreadsheet reading and export",
+      "description": "Read XLSX, XLS, ODS, and CSV files as named sheets of string cells and export the selected sheet to CSV or JSON.",
+      "files": [
+        "src/core/xlsx.rs"
+      ],
+      "dependsOn": null,
+      "invariants": [
+        "CSV input is read without a header row and permits variable-width records; a CSV file becomes one sheet named CSV.",
+        "Each sheet stores all cell values as strings and sets column_count to the maximum row width, or zero for an empty sheet.",
+        "CSV export writes rows without headers; JSON export writes a pretty-printed array of row arrays.",
+        "An export path must differ from the source path, and export uses create_new so an existing file is never replaced."
+      ]
+    },
+    "text-document-engine": {
+      "id": "text-document-engine",
+      "name": "DOCX text extraction",
+      "description": "Read DOCX document XML into a read-only sequence of headings, paragraphs, and simple tables.",
+      "files": [
+        "src/core/docx.rs"
+      ],
+      "dependsOn": null,
+      "invariants": [
+        "DOCX input is read from word/document.xml inside a ZIP archive; a missing body is an error.",
+        "Title and Subtitle map to heading level 1; Heading1 through Heading9 and outline levels produce heading blocks.",
+        "Nonempty paragraph text is trimmed; tabs and line breaks are preserved as control characters; text inside table cells is grouped into rows and tables.",
+        "The reader only extracts structured text and does not write to the source document."
+      ]
+    },
+    "tools-ui": {
+      "id": "tools-ui",
+      "name": "Document utility controls and statistics",
+      "description": "Offer sheet export, OOXML image extraction, PDF conversion, and per-format document statistics in the Tools tab.",
+      "files": [
+        "src/ui/tools.rs"
+      ],
+      "dependsOn": [
+        "document-services",
+        "spreadsheet-engine",
+        "text-document-engine",
+        "presentation-engine",
+        "pdf-conversion"
+      ],
+      "invariants": [
+        "Tool actions are disabled while loading or another tool action is busy; sheet export requires a loaded spreadsheet.",
+        "Image extraction is offered only for DOCX, PPTX, and XLSX paths; PDF conversion is offered for an opened file.",
+        "Document statistics derive file size and uppercase extension from the path, sheet row and column counts from parsed sheets, DOCX word count from all block text including tables, and PPTX slide/media counts from parsed data.",
+        "The Tools view emits action values to OfficeApp and does not itself write input files."
+      ]
+    },
+    "viewer-ui": {
+      "id": "viewer-ui",
+      "name": "Read-only document viewer",
+      "description": "Render spreadsheets, DOCX text, and PPTX slides with navigation, search, previews, and asset actions.",
+      "files": [
+        "src/ui/viewer.rs"
+      ],
+      "dependsOn": [
+        "document-services",
+        "spreadsheet-engine",
+        "text-document-engine",
+        "presentation-engine"
+      ],
+      "invariants": [
+        "The viewer renders only a loaded Document and exposes ExportSheet or SaveMedia actions instead of modifying document data.",
+        "Spreadsheet tabs select sheets; search matches cells case-insensitively and TableBuilder virtualizes visible rows, displaying blanks for short rows.",
+        "DOCX search filters complete heading, paragraph, or table blocks by case-insensitive text while keeping labels selectable for copying.",
+        "PPTX slides are navigated by index; text search counts matching slides and moves selection to the first match when needed.",
+        "Only PNG, JPEG, GIF, WebP, and BMP linked media are previewed as images; all embedded media can be offered for separate saving."
+      ]
+    }
+  }
 }

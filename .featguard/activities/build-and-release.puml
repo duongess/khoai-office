@@ -1,0 +1,20 @@
+@startuml
+title Test, package, and release khoai-office
+start
+:Push to main or open pull request;
+:CI installs Linux build dependencies;
+:Run cargo test --locked and cargo build --release --locked;
+if (Manifest changed on main or release manually dispatched?) then (yes)
+ :Read manifest version and form v-version tag;
+ if (Tag already exists?) then (yes)
+  :Skip release;
+  stop
+ endif
+ :Build and test on Ubuntu 22.04;
+ :Verify GLIBC requirement is at most 2.35;
+ :Package Debian installer with cargo-deb;
+ :Smoke test installation on Debian 12 and run --help;
+ :Publish installer asset under new GitHub release tag;
+endif
+stop
+@enduml

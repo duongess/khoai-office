@@ -1,0 +1,15 @@
+@startuml
+title Open cloud page and local folder for manual upload
+start
+:Open a local file and click Edit on Cloud;
+:Choose Google Drive or Microsoft manual upload;
+:Locate existing parent folder of the file;
+if (Folder unavailable?) then (yes)
+ :Show folder error;
+ stop
+endif
+:Open selected provider page in browser;
+:Open local file folder for drag and drop;
+:Leave local file unchanged;
+stop
+@enduml

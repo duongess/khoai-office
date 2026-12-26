@@ -1,5 +1,169 @@
 @startuml
-' FEATGUARD_PLACEHOLDER: Replace with the repository's real structures.
-title Class Diagram (Starter)
-class "Describe repository structures" as RepositoryStructure
+title khoai-office module and data architecture
+skinparam classAttributeIconSize 0
+package "Desktop shell" {
+ interface "eframe::App" as EframeApp
+ class "main" as Main <<module>> {
+  +main()
+  +install_unicode_font()
+ }
+ class OfficeApp {
+  -current_file: Option<PathBuf>
+  -document: Option<Document>
+  -viewer: ViewerState
+  -sender: Sender<TaskResult>
+  -receiver: Receiver<TaskResult>
+  -load_id: u64
+  +new(ctx, initial_file)
+  +update(ctx, frame)
+  -load_file(path)
+  -poll_tasks()
+ }
+ enum Tab { Viewer
+ Tools
+ Settings }
+ enum TaskResult { Picked
+ Loaded
+ ToolExported
+ Extracted
+ Converted
+ AccountsChecked
+ AccountChanged
+ CloudUploaded }
+}
+package "Document core" {
+ class "core" as Core <<module>> {
+  +load(path): Document
+  +extract_images(input, output_dir): usize
+ }
+ enum Document { Spreadsheet
+ Text
+ Presentation }
+}
+package "Spreadsheet" {
+ class "xlsx" as Xlsx <<module>> {
+  +read(path): Spreadsheet
+  +export_sheet(sheet, input, output, format)
+ }
+ class Spreadsheet { +sheets: Vec<Sheet> }
+ class Sheet {
+  +name: String
+  +rows: Vec<Vec<String>>
+  +column_count: usize
+ }
+ enum ExportFormat { Csv
+ Json }
+}
+package "DOCX" {
+ class "docx" as Docx <<module>> { +read(path): TextDocument }
+ class TextDocument { +blocks: Vec<Block> }
+ enum Block { Heading
+ Paragraph
+ Table }
+}
+package "PPTX" {
+ class "pptx" as Pptx <<module>> {
+  +read(path): Presentation
+  +export_media(media, output)
+ }
+ class Presentation {
+  +slides: Vec<Slide>
+  +media: Vec<MediaFile>
+ }
+ class Slide {
+  +number: usize
+  +paragraphs: Vec<String>
+  +media_paths: Vec<String>
+ }
+ class MediaFile {
+  +path: String
+  +bytes: Arc<[u8]>
+  +preview_uri: String
+ }
+}
+package "Desktop views" {
+ class "viewer" as ViewerUI <<module>> { +show(): ViewerAction }
+ class ViewerState {
+  +selected_sheet: usize
+  -selected_slide: usize
+  -search: String
+ }
+ enum ViewerAction { ExportSheet
+ SaveMedia }
+ class "tools" as ToolsUI <<module>> { +show(): ToolAction }
+ class DocumentInfo {
+  -size: Result<u64>
+  -format: String
+  -details: Details
+  +from_document(path, document)
+ }
+ enum Details { Spreadsheet
+ Text
+ Presentation }
+ enum ToolAction { ExportSheet
+ ExtractImages
+ ConvertPdf }
+ class "settings" as SettingsUI <<module>> { +show(): AccountAction }
+ enum AccountState { Unknown
+ Checking
+ Connected
+ Disconnected
+ Error }
+ enum AccountAction { Connect
+ Disconnect
+ Refresh }
+}
+package "Cloud integration" {
+ class "auth" as Auth <<module>> {
+  +connect(provider)
+  +disconnect(provider)
+  +is_connected(provider)
+  +access_token(provider)
+ }
+ enum Provider { GoogleDrive
+ Microsoft365 }
+ class "cloud" as Cloud <<module>> {
+  +upload(provider, path)
+  +open_fallback_for_file(provider, path)
+ }
+}
+package "PDF utility" {
+ class "converter" as Converter <<module>> {
+  +find_libreoffice()
+  +convert_to_pdf(input, output_dir)
+ }
+}
+Main ..> OfficeApp
+OfficeApp ..|> EframeApp
+OfficeApp *-- ViewerState
+OfficeApp o-- Document
+OfficeApp ..> TaskResult
+OfficeApp ..> Tab
+OfficeApp ..> Core
+OfficeApp ..> ViewerUI
+OfficeApp ..> ToolsUI
+OfficeApp ..> SettingsUI
+OfficeApp ..> Auth
+OfficeApp ..> Cloud
+OfficeApp ..> Converter
+Core ..> Xlsx
+Core ..> Docx
+Core ..> Pptx
+Document --> Spreadsheet
+Document --> TextDocument
+Document --> Presentation
+Spreadsheet *-- Sheet
+TextDocument *-- Block
+Presentation *-- Slide
+Presentation *-- MediaFile
+ViewerUI ..> Document
+ViewerUI ..> ViewerAction
+ToolsUI ..> DocumentInfo
+ToolsUI ..> ToolAction
+SettingsUI ..> AccountState
+SettingsUI ..> AccountAction
+Cloud ..> Auth
+Cloud ..> Provider
+Auth ..> Provider
+Xlsx ..> ExportFormat
 @enduml

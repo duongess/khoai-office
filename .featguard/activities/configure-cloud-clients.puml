@@ -1,0 +1,11 @@
+@startuml
+title Configure public cloud OAuth clients
+start
+:Create Google Desktop OAuth client or Microsoft public desktop client;
+:Enable Google Drive API and drive.file scope when using Google;
+:Configure Microsoft Files.ReadWrite and loopback redirect when using Microsoft;
+:Set KHOAI_GOOGLE_CLIENT_ID and or KHOAI_MICROSOFT_CLIENT_ID before launch;
+:Start application without required login;
+:Connect desired provider from Settings or Edit on Cloud;
+stop
+@enduml

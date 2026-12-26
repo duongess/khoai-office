@@ -1,0 +1,36 @@
+@startuml
+title Launch and open a document
+start
+if (Help argument supplied?) then (yes)
+ :Print CLI usage;
+ stop
+endif
+if (More than one file argument?) then (yes)
+ :Print usage and exit with status 2;
+ stop
+endif
+:Start native viewer and load an available Unicode font;
+if (CLI file supplied?) then (yes)
+ :Use CLI path;
+else (no)
+ :Wait for Open File;
+ :Pick a supported file on a worker thread;
+ if (Selection canceled?) then (yes)
+  :Show cancellation status;
+  stop
+ endif
+endif
+:Clear previous document and viewer state;
+:Increment load identifier;
+:Parse file and build DocumentInfo on a worker thread;
+if (Result has current load identifier?) then (yes)
+ if (Parse succeeded?) then (yes)
+  :Show read-only preview;
+ else (no)
+  :Show load error;
+ endif
+else (no)
+ :Ignore stale result;
+endif
+stop
+@enduml

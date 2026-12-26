@@ -1,0 +1,31 @@
+@startuml
+title Edit a local copy on cloud
+start
+:Open file and click Edit on Cloud;
+:Check connected providers lazily;
+if (Exactly one connected?) then (yes)
+ :Select connected provider automatically;
+else (no)
+ :Show provider choices and manual upload actions;
+ if (Manual upload chosen?) then (yes)
+  :Open provider page and local folder;
+  stop
+ endif
+ if (Selected provider disconnected?) then (yes)
+  :Run OAuth connection flow;
+  if (Connection failed?) then (yes)
+   :Show error and manual upload actions;
+   stop
+  endif
+ endif
+endif
+:Refresh access token from keyring credential;
+:Stream local copy to Google Drive or OneDrive;
+if (Editor link returned?) then (yes)
+ :Open link in default browser;
+ :Keep local file unchanged;
+else (no)
+ :Show error and manual upload actions;
+endif
+stop
+@enduml

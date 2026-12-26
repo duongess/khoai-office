@@ -1,0 +1,30 @@
+@startuml
+title Convert a document to PDF
+start
+:Open file and choose Convert to PDF;
+:Pick destination folder on a worker thread;
+if (Canceled?) then (yes)
+ :Show canceled status;
+ stop
+endif
+:Find executable soffice or libreoffice in PATH;
+if (Unavailable?) then (yes)
+ :Show dependency error;
+ stop
+endif
+:Derive PDF name from full input stem;
+if (Destination exists?) then (yes)
+ :Reject replacement;
+ stop
+endif
+:Create unique temporary staging directory;
+:Run headless LibreOffice PDF conversion;
+if (Staged PDF created?) then (yes)
+ :Copy to create_new destination;
+else (no)
+ :Report conversion error;
+endif
+:Remove staging directory;
+:Show result for current load identifier;
+stop
+@enduml

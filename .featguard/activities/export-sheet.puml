@@ -1,0 +1,28 @@
+@startuml
+title Export the selected spreadsheet sheet
+start
+:Open spreadsheet and select a sheet;
+:Choose CSV or JSON export from Viewer or Tools;
+:Pick new save path on a worker thread;
+if (Canceled?) then (yes)
+ :Show canceled status;
+ stop
+endif
+:Append format extension when missing;
+if (Extension mismatches format?) then (yes)
+ :Show path error;
+ stop
+endif
+if (Path equals source or target exists?) then (yes)
+ :Reject export without replacement;
+ stop
+endif
+:Create new target;
+if (CSV?) then (yes)
+ :Write rows without headers;
+else (JSON)
+ :Write pretty JSON array of row arrays;
+endif
+:Report result for current load identifier;
+stop
+@enduml

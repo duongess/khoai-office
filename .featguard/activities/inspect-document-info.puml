@@ -1,0 +1,18 @@
+@startuml
+title Inspect document statistics
+start
+:Open supported file;
+:Build DocumentInfo from metadata and parsed Document;
+:Open Tools tab;
+:Show file format and size when available;
+if (Spreadsheet?) then (yes)
+ :Show sheet count and selected sheet dimensions;
+else (no)
+ if (DOCX?) then (yes)
+  :Count words in all blocks and table cells;
+ else (PPTX)
+  :Show slide and embedded media counts;
+ endif
+endif
+stop
+@enduml

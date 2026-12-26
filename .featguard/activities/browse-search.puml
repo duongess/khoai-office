@@ -1,0 +1,20 @@
+@startuml
+title Browse and search a document
+start
+:Open Viewer tab with a loaded Document;
+:Enter keyword or press Ctrl+F;
+if (Spreadsheet?) then (yes)
+ :Select sheet tab;
+ :Filter rows by case-insensitive cell matches;
+ :Render visible rows in a virtualized table;
+else (no)
+ if (DOCX?) then (yes)
+  :Filter headings paragraphs and tables by text;
+  :Render selectable text and simple tables;
+ else (PPTX)
+  :Count matching slides and select a match if needed;
+  :Browse slide text and supported image previews;
+ endif
+endif
+stop
+@enduml

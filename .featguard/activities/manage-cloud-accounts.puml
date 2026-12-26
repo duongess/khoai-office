@@ -1,0 +1,24 @@
+@startuml
+title Connect or disconnect a cloud account
+start
+:Open Settings or choose Connect from cloud dialog;
+:Check both provider keyring entries on a worker thread;
+:Display independent provider states;
+if (Connect chosen?) then (yes)
+ :Read provider public client ID from environment;
+ :Create random state and PKCE S256 challenge;
+ :Bind temporary loopback listener and open browser;
+ :Wait up to 180 seconds for matching callback state and code;
+ if (Authorization valid?) then (yes)
+  :Exchange code for tokens;
+  :Store refresh token in provider keyring entry;
+  :Mark provider connected;
+ else (no)
+  :Show authorization error;
+ endif
+else (Disconnect)
+ :Delete provider credential if present;
+ :Mark disconnected or show error;
+endif
+stop
+@enduml
