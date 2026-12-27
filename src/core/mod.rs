@@ -3,6 +3,7 @@ pub mod cloud;
 pub mod converter;
 pub mod docx;
 pub mod pptx;
+pub mod style;
 pub mod xlsx;
 
 use std::path::Path;

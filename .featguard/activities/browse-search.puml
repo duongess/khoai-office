@@ -4,16 +4,17 @@ start
 :Open Viewer tab with a loaded Document;
 :Enter keyword or press Ctrl+F;
 if (Spreadsheet?) then (yes)
- :Select sheet tab;
+ :Select a sheet tab at the bottom;
  :Filter rows by case-insensitive cell matches;
- :Render visible rows in a virtualized table;
+ :Render visible styled cells in a virtualized grid with sticky column letters and row numbers;
 else (no)
  if (DOCX?) then (yes)
-  :Filter headings paragraphs and tables by text;
-  :Render selectable text and simple tables;
+  :Filter headings paragraphs lists and tables by text;
+  :Render selectable styled runs on a centered page;
  else (PPTX)
   :Count matching slides and select a match if needed;
-  :Browse slide text and supported image previews;
+  :Choose a slide in the sidebar;
+  :Render styled runs and supported image previews in a 16:9 canvas;
  endif
 endif
 stop

@@ -1,3 +1,4 @@
+use crate::core::style::{rgb, TextRun, TextStyle};
 use quick_xml::events::{BytesStart, Event};
 use quick_xml::Reader;
 use std::collections::hash_map::DefaultHasher;
@@ -16,6 +17,7 @@ pub struct Presentation {
 pub struct Slide {
     pub number: usize,
     pub paragraphs: Vec<String>,
+    pub styled_paragraphs: Vec<Vec<TextRun>>,
     pub media_paths: Vec<String>,
 }
 
@@ -60,7 +62,7 @@ fn read_archive<R: Read + Seek>(archive: &mut ZipArchive<R>) -> Result<Presentat
     let mut slides = Vec::with_capacity(slide_files.len());
     for (number, name) in slide_files {
         let xml = read_xml(archive, &name)?;
-        let (paragraphs, relation_ids) = parse_slide(&xml)?;
+        let (paragraphs, styled_paragraphs, relation_ids) = parse_slide(&xml)?;
         let relations_name = format!("ppt/slides/_rels/slide{number}.xml.rels");
         let media_paths = match archive.by_name(&relations_name) {
             Ok(mut file) => {
@@ -75,6 +77,7 @@ fn read_archive<R: Read + Seek>(archive: &mut ZipArchive<R>) -> Result<Presentat
         slides.push(Slide {
             number,
             paragraphs,
+            styled_paragraphs,
             media_paths,
         });
     }
@@ -132,17 +135,28 @@ fn attribute(element: &BytesStart<'_>, key: &[u8]) -> Result<Option<String>, Str
     Ok(None)
 }
 
-fn parse_slide(xml: &str) -> Result<(Vec<String>, Vec<String>), String> {
+fn parse_slide(xml: &str) -> Result<(Vec<String>, Vec<Vec<TextRun>>, Vec<String>), String> {
     let mut reader = Reader::from_str(xml);
     let mut paragraphs = Vec::new();
-    let mut paragraph: Option<String> = None;
+    let mut styled_paragraphs = Vec::new();
+    let mut paragraph: Option<Vec<TextRun>> = None;
     let mut relation_ids = Vec::new();
+    let mut style = TextStyle::default();
+    let mut in_rpr = false;
     let mut in_text = false;
     loop {
         match reader.read_event() {
             Ok(Event::Start(element)) => match local_name(element.name().as_ref()) {
-                b"p" => paragraph = Some(String::new()),
+                b"p" => paragraph = Some(Vec::new()),
+                b"r" => style = TextStyle::default(),
+                b"rPr" => {
+                    in_rpr = true;
+                    apply_run_property(&element, &mut style)?;
+                }
                 b"t" => in_text = true,
+                b"srgbClr" | b"schemeClr" | b"latin" if in_rpr => {
+                    apply_run_property(&element, &mut style)?
+                }
                 b"blip" => {
                     if let Some(id) = attribute(&element, b"embed")? {
                         relation_ids.push(id);
@@ -150,12 +164,20 @@ fn parse_slide(xml: &str) -> Result<(Vec<String>, Vec<String>), String> {
                 }
                 b"br" => {
                     if let Some(paragraph) = paragraph.as_mut() {
-                        paragraph.push('\n');
+                        paragraph.push(TextRun {
+                            text: "\n".into(),
+                            style: style.clone(),
+                        });
                     }
                 }
                 _ => {}
             },
             Ok(Event::Empty(element)) => match local_name(element.name().as_ref()) {
+                b"rPr" | b"srgbClr" | b"schemeClr" | b"latin"
+                    if in_rpr || local_name(element.name().as_ref()) == b"rPr" =>
+                {
+                    apply_run_property(&element, &mut style)?
+                }
                 b"blip" => {
                     if let Some(id) = attribute(&element, b"embed")? {
                         relation_ids.push(id);
@@ -163,23 +185,48 @@ fn parse_slide(xml: &str) -> Result<(Vec<String>, Vec<String>), String> {
                 }
                 b"br" => {
                     if let Some(paragraph) = paragraph.as_mut() {
-                        paragraph.push('\n');
+                        paragraph.push(TextRun {
+                            text: "\n".into(),
+                            style: style.clone(),
+                        });
                     }
                 }
                 _ => {}
             },
             Ok(Event::Text(text)) if in_text => {
                 if let Some(paragraph) = paragraph.as_mut() {
-                    paragraph.push_str(&text.unescape().map_err(|error| error.to_string())?);
+                    let text = text
+                        .unescape()
+                        .map_err(|error| error.to_string())?
+                        .into_owned();
+                    if let Some(last) = paragraph.last_mut() {
+                        if last.style == style {
+                            last.text.push_str(&text);
+                            continue;
+                        }
+                    }
+                    paragraph.push(TextRun {
+                        text,
+                        style: style.clone(),
+                    });
                 }
             }
             Ok(Event::End(element)) => match local_name(element.name().as_ref()) {
                 b"t" => in_text = false,
+                b"rPr" => in_rpr = false,
                 b"p" => {
-                    if let Some(paragraph) = paragraph.take() {
-                        let paragraph = paragraph.trim();
-                        if !paragraph.is_empty() {
-                            paragraphs.push(paragraph.to_owned());
+                    if let Some(mut runs) = paragraph.take() {
+                        if let Some(first) = runs.first_mut() {
+                            first.text = first.text.trim_start().into();
+                        }
+                        if let Some(last) = runs.last_mut() {
+                            last.text = last.text.trim_end().into();
+                        }
+                        runs.retain(|run| !run.text.is_empty());
+                        let text: String = runs.iter().map(|run| run.text.as_str()).collect();
+                        if !text.is_empty() {
+                            paragraphs.push(text);
+                            styled_paragraphs.push(runs);
                         }
                     }
                 }
@@ -190,7 +237,46 @@ fn parse_slide(xml: &str) -> Result<(Vec<String>, Vec<String>), String> {
             _ => {}
         }
     }
-    Ok((paragraphs, relation_ids))
+    Ok((paragraphs, styled_paragraphs, relation_ids))
+}
+
+fn apply_run_property(element: &BytesStart<'_>, style: &mut TextStyle) -> Result<(), String> {
+    let name = element.name();
+    match local_name(name.as_ref()) {
+        b"rPr" => {
+            style.bold = matches!(attribute(element, b"b")?.as_deref(), Some("1" | "true"));
+            style.italic = matches!(attribute(element, b"i")?.as_deref(), Some("1" | "true"));
+            style.underline = attribute(element, b"u")?.is_some_and(|value| value != "none");
+            style.size = attribute(element, b"sz")?
+                .and_then(|value| value.parse::<f32>().ok())
+                .map(|value| value / 100.0);
+        }
+        b"srgbClr" => style.color = attribute(element, b"val")?.as_deref().and_then(rgb),
+        b"schemeClr" => {
+            style.color = attribute(element, b"val")?
+                .as_deref()
+                .and_then(scheme_color)
+        }
+        b"latin" => style.font_family = attribute(element, b"typeface")?,
+        _ => {}
+    }
+    Ok(())
+}
+
+fn scheme_color(name: &str) -> Option<[u8; 3]> {
+    match name {
+        "dk1" | "tx1" => Some([0, 0, 0]),
+        "lt1" | "bg1" => Some([255, 255, 255]),
+        "dk2" | "tx2" => Some([68, 68, 68]),
+        "lt2" | "bg2" => Some([238, 238, 238]),
+        "accent1" => Some([68, 114, 196]),
+        "accent2" => Some([237, 125, 49]),
+        "accent3" => Some([165, 165, 165]),
+        "accent4" => Some([255, 192, 0]),
+        "accent5" => Some([91, 155, 213]),
+        "accent6" => Some([112, 173, 71]),
+        _ => None,
+    }
 }
 
 fn parse_media_relations(xml: &str, ids: &[String]) -> Result<Vec<String>, String> {
@@ -230,6 +316,18 @@ mod tests {
     use std::time::{SystemTime, UNIX_EPOCH};
     use zip::write::SimpleFileOptions;
     use zip::ZipWriter;
+
+    #[test]
+    fn parses_run_style_and_scheme_color() {
+        let xml = r#"<p:sld><a:p><a:r><a:rPr b="1" i="1" u="sng" sz="2400"><a:solidFill><a:srgbClr val="AABBCC"/></a:solidFill></a:rPr><a:t>Hello</a:t></a:r><a:r><a:rPr><a:solidFill><a:schemeClr val="accent1"/></a:solidFill></a:rPr><a:t> world</a:t></a:r></a:p></p:sld>"#;
+        let (paragraphs, styled, _) = parse_slide(xml).unwrap();
+        assert_eq!(paragraphs, ["Hello world"]);
+        let first = &styled[0][0].style;
+        assert!(first.bold && first.italic && first.underline);
+        assert_eq!(first.size, Some(24.0));
+        assert_eq!(first.color, Some([170, 187, 204]));
+        assert_eq!(styled[0][1].style.color, Some([68, 114, 196]));
+    }
 
     #[test]
     fn reads_slides_in_numeric_order_and_associates_embedded_media() {

@@ -2,7 +2,6 @@ mod app;
 mod core;
 mod ui;
 
-use eframe::egui::{self, FontData, FontDefinitions, FontFamily};
 use std::path::PathBuf;
 
 fn main() -> eframe::Result<()> {
@@ -21,7 +20,7 @@ fn main() -> eframe::Result<()> {
         "khoai-office",
         eframe::NativeOptions::default(),
         Box::new(move |cc| {
-            install_unicode_font(&cc.egui_ctx);
+            core::style::install_fonts(&cc.egui_ctx);
             egui_extras::install_image_loaders(&cc.egui_ctx);
             Ok(Box::new(app::OfficeApp::new(
                 cc.egui_ctx.clone(),
@@ -29,30 +28,4 @@ fn main() -> eframe::Result<()> {
             )))
         }),
     )
-}
-
-fn install_unicode_font(ctx: &egui::Context) {
-    // Prefer Noto Sans; DejaVu and Liberation cover Vietnamese on common Linux installs.
-    const CANDIDATES: &[&str] = &[
-        "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
-        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
-        "/usr/share/fonts/truetype/liberation2/LiberationSans-Regular.ttf",
-        "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
-    ];
-    for path in CANDIDATES {
-        if let Ok(bytes) = std::fs::read(path) {
-            let mut fonts = FontDefinitions::default();
-            fonts
-                .font_data
-                .insert("unicode-sans".into(), FontData::from_owned(bytes).into());
-            fonts
-                .families
-                .entry(FontFamily::Proportional)
-                .or_default()
-                .insert(0, "unicode-sans".into());
-            ctx.set_fonts(fonts);
-            return;
-        }
-    }
-    // egui's built-in fonts remain available when no system font is found.
 }

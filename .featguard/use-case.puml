@@ -11,7 +11,7 @@ actor LibreOffice
 actor "Local application" as LocalApp
 actor "GitHub Actions" as CI
 rectangle "khoai-office" {
- usecase "Open and preview document" as Open
+ usecase "Open and preview styled document" as Open
  usecase "Browse and search" as Search
  usecase "Inspect document statistics" as Info
  usecase "Export sheet to CSV or JSON" as Export

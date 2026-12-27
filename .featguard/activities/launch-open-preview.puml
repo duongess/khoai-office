@@ -9,7 +9,7 @@ if (More than one file argument?) then (yes)
  :Print usage and exit with status 2;
  stop
 endif
-:Start native viewer and load an available Unicode font;
+:Start native viewer and install available Office-compatible fonts with Unicode fallback;
 if (CLI file supplied?) then (yes)
  :Use CLI path;
 else (no)
@@ -22,10 +22,10 @@ else (no)
 endif
 :Clear previous document and viewer state;
 :Increment load identifier;
-:Parse file and build DocumentInfo on a worker thread;
+:Parse values, styled runs, and DocumentInfo on a worker thread;
 if (Result has current load identifier?) then (yes)
  if (Parse succeeded?) then (yes)
-  :Show read-only preview;
+  :Show read-only preview with a format-specific layout;
  else (no)
   :Show load error;
  endif

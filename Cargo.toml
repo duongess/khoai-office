@@ -5,7 +5,7 @@ edition = "2021"
 
 [package.metadata.deb]
 maintainer = "duongess"
-depends = "$auto"
+depends = "$auto, fonts-liberation, fonts-crosextra-carlito, fonts-crosextra-caladea"
 section = "utility"
 priority = "optional"
 assets = [

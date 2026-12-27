@@ -12,7 +12,7 @@ if (Manifest changed on main or release manually dispatched?) then (yes)
  endif
  :Build and test on Ubuntu 22.04;
  :Verify GLIBC requirement is at most 2.35;
- :Package Debian installer with cargo-deb;
+ :Package Debian installer with cargo-deb and metric-compatible font dependencies;
  :Smoke test installation on Debian 12 and run --help;
  :Publish installer asset under new GitHub release tag;
 endif
