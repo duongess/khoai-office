@@ -2,19 +2,19 @@
 title Zoom document preview
 start
 :Open a spreadsheet DOCX or PPTX preview;
-:Use minus percent plus controls or Ctrl shortcuts;
+:Use minus percent plus controls, Ctrl shortcuts, or Ctrl or Command plus wheel over Viewer;
 if (Reset requested?) then (yes)
  :Set zoom to 1.0;
 else (no)
- :Adjust zoom by 0.1 and clamp to 0.5 through 2.5;
+ :Adjust zoom and clamp to 0.5 through 2.5;
 endif
 if (Spreadsheet?) then (yes)
  :Scale fonts row heights and column widths;
 else (no)
  if (DOCX?) then (yes)
-  :Scale page width page height and text;
+  :Apply internal 1.4 base scale to page width page height and text;
  else (PPTX)
-  :Scale the active slide canvas and shape text;
+  :Apply internal 1.4 base scale to the preview canvas and shape text;
  endif
 endif
 stop

@@ -105,6 +105,15 @@ package "PPTX" {
  +y: i64
  +cx: i64
  +cy: i64 }
+ class GroupTransform { -x: Option<i64>
+ -y: Option<i64>
+ -cx: Option<i64>
+ -cy: Option<i64>
+ -child_x: Option<i64>
+ -child_y: Option<i64>
+ -child_cx: Option<i64>
+ -child_cy: Option<i64>
+ -apply(bounds): ShapeBounds }
  class Slide {
   +number: usize
   +paragraphs: Vec<String>
@@ -208,6 +217,8 @@ Presentation *-- MediaFile
 Presentation *-- SlideSize
 Slide *-- SlideShape
 SlideShape o-- ShapeBounds
+Pptx ..> GroupTransform
+GroupTransform ..> ShapeBounds
 SlideShape *-- TextRun
 ViewerUI ..> Document
 ViewerUI ..> ViewerAction

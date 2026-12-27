@@ -5,10 +5,10 @@ start
 :Request fullscreen and hide toolbars and sidebar;
 :Fit active slide to the available 16:9 viewport;
 repeat
- if (Right arrow or Space?) then (yes)
+ if (Right arrow Space or left slide click?) then (yes)
   :Advance to next slide within bounds;
  else (no)
-  if (Left arrow?) then (yes)
+  if (Left arrow or right slide click?) then (yes)
    :Move to previous slide within bounds;
   endif
  endif

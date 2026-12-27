@@ -623,7 +623,7 @@ impl eframe::App for OfficeApp {
             }
         } else if self.tab == Tab::Viewer {
             let zoom_key = ctx.input(|input| {
-                if !input.modifiers.ctrl {
+                if !(input.modifiers.ctrl || input.modifiers.command) {
                     return None;
                 }
                 if input.key_pressed(egui::Key::Num0) {
@@ -706,6 +706,31 @@ impl eframe::App for OfficeApp {
             })
             .show(ctx, |ui| match self.tab {
                 Tab::Viewer => {
+                    if self.document.is_some() && !self.viewer.presenting {
+                        let wheel = ctx.input(|input| {
+                            let over_viewer = input
+                                .pointer
+                                .hover_pos()
+                                .is_some_and(|position| ui.max_rect().contains(position));
+                            if over_viewer && (input.modifiers.ctrl || input.modifiers.command) {
+                                let raw = input.raw_scroll_delta.y;
+                                Some(if raw != 0.0 {
+                                    raw
+                                } else {
+                                    input.smooth_scroll_delta.y
+                                })
+                            } else {
+                                None
+                            }
+                        });
+                        if let Some(delta) = wheel.filter(|delta| *delta != 0.0) {
+                            self.viewer.adjust_zoom(delta / 120.0 * 0.1);
+                            ctx.input_mut(|input| {
+                                input.raw_scroll_delta.y = 0.0;
+                                input.smooth_scroll_delta.y = 0.0;
+                            });
+                        }
+                    }
                     if let Some(action) = ui::viewer::show(
                         ui,
                         self.current_file.as_deref(),

@@ -69,6 +69,41 @@ impl ShapeBuilder {
     }
 }
 
+#[derive(Default)]
+struct GroupTransform {
+    x: Option<i64>,
+    y: Option<i64>,
+    cx: Option<i64>,
+    cy: Option<i64>,
+    child_x: Option<i64>,
+    child_y: Option<i64>,
+    child_cx: Option<i64>,
+    child_cy: Option<i64>,
+}
+
+impl GroupTransform {
+    fn apply(&self, bounds: ShapeBounds) -> ShapeBounds {
+        let sx = self
+            .cx
+            .zip(self.child_cx)
+            .filter(|(_, child)| *child > 0)
+            .map_or(1.0, |(outer, child)| outer as f64 / child as f64);
+        let sy = self
+            .cy
+            .zip(self.child_cy)
+            .filter(|(_, child)| *child > 0)
+            .map_or(1.0, |(outer, child)| outer as f64 / child as f64);
+        ShapeBounds {
+            x: (self.x.unwrap_or(0) as f64 + (bounds.x - self.child_x.unwrap_or(0)) as f64 * sx)
+                .round() as i64,
+            y: (self.y.unwrap_or(0) as f64 + (bounds.y - self.child_y.unwrap_or(0)) as f64 * sy)
+                .round() as i64,
+            cx: (bounds.cx as f64 * sx).round() as i64,
+            cy: (bounds.cy as f64 * sy).round() as i64,
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct MediaFile {
     pub path: String,
@@ -256,16 +291,25 @@ fn parse_slide(
     let mut relation_ids = Vec::new();
     let mut shapes = Vec::new();
     let mut shape: Option<ShapeBuilder> = None;
-    let mut in_transform = false;
+    let mut groups: Vec<GroupTransform> = Vec::new();
+    let mut in_shape_transform = false;
+    let mut in_group_transform = false;
     let mut style = TextStyle::default();
     let mut in_rpr = false;
     let mut in_text = false;
     loop {
         match reader.read_event() {
             Ok(Event::Start(element)) => match local_name(element.name().as_ref()) {
+                b"grpSp" => groups.push(GroupTransform::default()),
                 b"sp" | b"pic" | b"graphicFrame" => shape = Some(ShapeBuilder::default()),
-                b"xfrm" if shape.is_some() => in_transform = true,
-                b"off" | b"ext" if in_transform => apply_shape_position(&element, shape.as_mut())?,
+                b"xfrm" if shape.is_some() => in_shape_transform = true,
+                b"xfrm" if !groups.is_empty() => in_group_transform = true,
+                b"off" | b"ext" if in_shape_transform => {
+                    apply_shape_position(&element, shape.as_mut())?
+                }
+                b"off" | b"ext" | b"chOff" | b"chExt" if in_group_transform => {
+                    apply_group_position(&element, groups.last_mut())?
+                }
                 b"p" => paragraph = Some(Vec::new()),
                 b"r" => style = TextStyle::default(),
                 b"rPr" => {
@@ -300,7 +344,12 @@ fn parse_slide(
                 _ => {}
             },
             Ok(Event::Empty(element)) => match local_name(element.name().as_ref()) {
-                b"off" | b"ext" if in_transform => apply_shape_position(&element, shape.as_mut())?,
+                b"off" | b"ext" if in_shape_transform => {
+                    apply_shape_position(&element, shape.as_mut())?
+                }
+                b"off" | b"ext" | b"chOff" | b"chExt" if in_group_transform => {
+                    apply_group_position(&element, groups.last_mut())?
+                }
                 b"rPr" | b"srgbClr" | b"schemeClr" | b"latin"
                     if in_rpr || local_name(element.name().as_ref()) == b"rPr" =>
                 {
@@ -348,9 +397,25 @@ fn parse_slide(
                 }
             }
             Ok(Event::End(element)) => match local_name(element.name().as_ref()) {
-                b"xfrm" => in_transform = false,
+                b"xfrm" => {
+                    in_shape_transform = false;
+                    in_group_transform = false;
+                }
+                b"grpSp" => {
+                    groups.pop();
+                }
                 b"sp" | b"pic" | b"graphicFrame" => {
-                    if let Some(shape) = shape.take() {
+                    if let Some(mut shape) = shape.take() {
+                        if let Some(bounds) = shape.bounds() {
+                            let bounds = groups
+                                .iter()
+                                .rev()
+                                .fold(bounds, |bounds, group| group.apply(bounds));
+                            shape.x = Some(bounds.x);
+                            shape.y = Some(bounds.y);
+                            shape.cx = Some(bounds.cx);
+                            shape.cy = Some(bounds.cy);
+                        }
                         if !shape.paragraphs.is_empty() || shape.relation_id.is_some() {
                             shapes.push(shape);
                         }
@@ -408,6 +473,39 @@ fn apply_shape_position(
             }
             _ => {}
         }
+    }
+    Ok(())
+}
+
+fn apply_group_position(
+    element: &BytesStart<'_>,
+    group: Option<&mut GroupTransform>,
+) -> Result<(), String> {
+    let Some(group) = group else {
+        return Ok(());
+    };
+    let x = || attribute(element, b"x").map(|value| value.and_then(|value| value.parse().ok()));
+    let y = || attribute(element, b"y").map(|value| value.and_then(|value| value.parse().ok()));
+    let cx = || attribute(element, b"cx").map(|value| value.and_then(|value| value.parse().ok()));
+    let cy = || attribute(element, b"cy").map(|value| value.and_then(|value| value.parse().ok()));
+    match local_name(element.name().as_ref()) {
+        b"off" => {
+            group.x = x()?;
+            group.y = y()?;
+        }
+        b"ext" => {
+            group.cx = cx()?;
+            group.cy = cy()?;
+        }
+        b"chOff" => {
+            group.child_x = x()?;
+            group.child_y = y()?;
+        }
+        b"chExt" => {
+            group.child_cx = cx()?;
+            group.child_cy = cy()?;
+        }
+        _ => {}
     }
     Ok(())
 }
@@ -534,6 +632,29 @@ mod tests {
             })
         );
         assert_eq!(shapes[1].relation_id.as_deref(), Some("rId1"));
+    }
+
+    #[test]
+    fn applies_nested_group_transforms_and_keeps_missing_geometry_unpositioned() {
+        let xml = r#"<p:sld><p:spTree>
+            <p:grpSp><p:grpSpPr><a:xfrm><a:off x="100" y="200"/><a:ext cx="400" cy="400"/><a:chOff x="0" y="0"/><a:chExt cx="200" cy="200"/></a:xfrm></p:grpSpPr>
+              <p:grpSp><p:grpSpPr><a:xfrm><a:off x="10" y="20"/><a:ext cx="100" cy="100"/><a:chOff x="0" y="0"/><a:chExt cx="100" cy="100"/></a:xfrm></p:grpSpPr>
+                <p:sp><p:spPr><a:xfrm><a:off x="5" y="6"/><a:ext cx="20" cy="30"/></a:xfrm></p:spPr><p:txBody><a:p><a:r><a:t>Nested</a:t></a:r></a:p></p:txBody></p:sp>
+              </p:grpSp>
+              <p:sp><p:txBody><a:p><a:r><a:t>Missing</a:t></a:r></a:p></p:txBody></p:sp>
+            </p:grpSp>
+        </p:spTree></p:sld>"#;
+        let (_, _, _, shapes) = parse_slide(xml).unwrap();
+        assert_eq!(
+            shapes[0].bounds(),
+            Some(ShapeBounds {
+                x: 130,
+                y: 252,
+                cx: 40,
+                cy: 60
+            })
+        );
+        assert_eq!(shapes[1].bounds(), None);
     }
 
     #[test]

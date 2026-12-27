@@ -71,7 +71,7 @@
         "Opening a new file resets document, viewer, tools, and pending cloud state; load_id rejects stale load and tool completion events from an older file.",
         "Edit on Cloud checks accounts lazily, automatically uploads when exactly one provider is connected, offers a choice otherwise, and offers manual upload after connection or upload failure.",
         "Cloud upload opens the returned editor URL in the default browser; local documents remain unchanged by cloud edits.",
-        "The top toolbar places Edit on Cloud at the far right; viewer keyboard shortcuts adjust or reset zoom, and presentation shortcuts navigate slides and exit fullscreen.",
+        "The top toolbar places Edit on Cloud at the far right; viewer keyboard shortcuts and Ctrl or Command plus mouse wheel adjust or reset zoom, while presentation keyboard shortcuts navigate slides and exit fullscreen.",
         "Presentation mode requests fullscreen and hides the application toolbar and status bar until Escape exits."
       ]
     },
@@ -145,7 +145,7 @@
     "presentation-engine": {
       "id": "presentation-engine",
       "name": "PPTX slide and media reading",
-      "description": "Read PPTX slide dimensions, positioned text and image shapes, run styles, slide-linked media, and embedded media bytes for preview and separate asset saving.",
+      "description": "Read PPTX slide dimensions, positioned text and image shapes including nested group transforms, run styles, slide-linked media, and embedded media bytes for preview and separate asset saving.",
       "files": [
         "src/core/pptx.rs"
       ],
@@ -158,7 +158,7 @@
         "Embedded files under ppt/media are collected in sorted path order and held as shared Arc byte slices with content-derived preview URIs.",
         "Saving an embedded media file uses create_new and never replaces an existing target.",
         "Slide paragraphs retain run-level bold, italic, underline, color, point size, and font family alongside plain text used by search.",
-        "Slide size comes from ppt/presentation.xml when available; valid shape offsets and extents are retained in EMUs, and absent geometry falls back to an unpositioned shape."
+        "Slide size comes from ppt/presentation.xml when available; valid shape offsets and extents, including nested group transforms, are retained in slide EMUs, and absent geometry falls back to an unpositioned shape."
       ]
     },
     "product-reference": {
@@ -273,7 +273,7 @@
     "viewer-ui": {
       "id": "viewer-ui",
       "name": "Read-only document viewer",
-      "description": "Render zoomable light spreadsheet grids, separated DOCX pages, and centered PPTX slide canvases with slide thumbnails, fullscreen presentation, preserved text styles, navigation, and search.",
+      "description": "Render zoomable light spreadsheet grids with padded wrapped cells, separated DOCX pages, and layered PPTX slide canvases with thumbnails, fullscreen presentation, preserved text styles, mouse and keyboard navigation, and search.",
       "files": [
         "src/ui/viewer.rs"
       ],
@@ -290,11 +290,11 @@
         "DOCX search filters complete heading, paragraph, or table blocks by case-insensitive text while keeping labels selectable for copying.",
         "PPTX slides are navigated by index; text search counts matching slides and moves selection to the first match when needed.",
         "Only PNG, JPEG, GIF, WebP, and BMP linked media are previewed as images; image extraction remains available in Tools.",
-        "Spreadsheet previews show light gray sticky lettered columns and row numbers, white default cells, subtle contiguous grid borders, and bottom sheet tabs without horizontal scrollbar overlap.",
+        "Spreadsheet previews show light gray sticky lettered columns and row numbers, white default cells, crisp one-pixel #D0D7DE horizontal and vertical grid borders, padded wrapped cells with row-consistent top alignment, and bottom sheet tabs without horizontal scrollbar overlap.",
         "DOCX previews use centered separate pages at explicit page breaks, or estimated visual splits when no explicit breaks exist; list indentation has no gutter bar, and only table blocks render a table grid.",
-        "PPTX previews use a slide thumbnail sidebar and centered 16:9 canvas; positioned text and image shapes are bounded to scaled slide rectangles, while shapes without geometry stack at slide width.",
-        "Viewer zoom defaults to 1.0, stays within 0.5 through 2.5, and scales spreadsheet typography and dimensions, DOCX page width and typography, and PPTX canvases.",
-        "Presentation mode hides viewer controls and the slide sidebar, fits the active slide to the viewport, and supports previous, next, and exit keyboard actions."
+        "PPTX previews use a slide thumbnail sidebar and centered 16:9 canvas; positioned text and image shapes are bounded to scaled slide rectangles, images render from largest to smallest before clipped, wrapped shape text, and shapes without geometry stack at slide width.",
+        "Viewer zoom defaults to 1.0, stays within 0.5 through 2.5, responds to toolbar, keyboard, and Ctrl or Command plus wheel input, and scales spreadsheet typography and dimensions; DOCX pages and PPTX canvases use a 1.4 internal base scale while displaying 100 percent at zoom 1.0.",
+        "Presentation mode hides viewer controls and the slide sidebar, fits the active slide to the viewport, and supports previous and next actions through keyboard or right and left slide clicks, with Escape to exit."
       ]
     }
   }
