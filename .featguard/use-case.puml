@@ -17,7 +17,8 @@ rectangle "khoai-office" {
  usecase "Export sheet to CSV or JSON" as Export
  usecase "Extract embedded images" as Extract
  usecase "Convert to PDF" as PDF
- usecase "Save presentation media" as Save
+ usecase "Zoom document preview" as Zoom
+ usecase "Present slides fullscreen" as Present
  usecase "Manage cloud accounts" as Accounts
  usecase "Edit copy on cloud" as Edit
  usecase "Open cloud and folder for manual upload" as Manual
@@ -27,16 +28,17 @@ rectangle "khoai-office" {
 }
 User --> Open
 note right of Open
- DOCX paragraphs and lists use clean text layout.
- PPTX shapes use slide coordinates.
- Spreadsheet dates and cells use readable light previews.
+ DOCX page breaks separate centered pages.
+ PPTX slides use thumbnails and slide coordinates.
+ Spreadsheet dates and cells use light previews.
 end note
 User --> Search
 User --> Info
 User --> Export
 User --> Extract
 User --> PDF
-User --> Save
+User --> Zoom
+User --> Present
 User --> Accounts
 User --> Edit
 User --> Manual

@@ -23,6 +23,7 @@ pub struct StyledParagraph {
 }
 
 pub enum StyledBlock {
+    PageBreak,
     Heading {
         level: u8,
         paragraph: StyledParagraph,
@@ -147,6 +148,7 @@ fn parse_styled_blocks(xml: &str) -> Result<Vec<StyledBlock>, String> {
     let mut row: Option<Vec<StyledParagraph>> = None;
     let mut cell: Option<Vec<StyledParagraph>> = None;
     let mut table_depth = 0;
+    let mut table_breaks = 0;
     let mut run_style = TextStyle::default();
     let mut in_rpr = false;
     let mut in_ppr = false;
@@ -170,7 +172,21 @@ fn parse_styled_blocks(xml: &str) -> Result<Vec<StyledBlock>, String> {
                     b"rPr" => in_rpr = true,
                     b"t" => in_text = true,
                     b"tab" => push_control(&mut paragraph, &run_style, '\t'),
+                    b"br" if attribute(&element, b"type")?.as_deref() == Some("page") => {
+                        if table_depth > 0 {
+                            table_breaks += 1;
+                        } else {
+                            push_page_break(&mut paragraph, &mut blocks);
+                        }
+                    }
                     b"br" | b"cr" => push_control(&mut paragraph, &run_style, '\n'),
+                    b"lastRenderedPageBreak" => {
+                        if table_depth > 0 {
+                            table_breaks += 1;
+                        } else {
+                            push_page_break(&mut paragraph, &mut blocks);
+                        }
+                    }
                     _ => apply_property(&element, in_rpr, in_ppr, &mut paragraph, &mut run_style)?,
                 }
             }
@@ -178,7 +194,21 @@ fn parse_styled_blocks(xml: &str) -> Result<Vec<StyledBlock>, String> {
                 let name = element.name();
                 match local_name(name.as_ref()) {
                     b"tab" => push_control(&mut paragraph, &run_style, '\t'),
+                    b"br" if attribute(&element, b"type")?.as_deref() == Some("page") => {
+                        if table_depth > 0 {
+                            table_breaks += 1;
+                        } else {
+                            push_page_break(&mut paragraph, &mut blocks);
+                        }
+                    }
                     b"br" | b"cr" => push_control(&mut paragraph, &run_style, '\n'),
+                    b"lastRenderedPageBreak" => {
+                        if table_depth > 0 {
+                            table_breaks += 1;
+                        } else {
+                            push_page_break(&mut paragraph, &mut blocks);
+                        }
+                    }
                     _ => apply_property(&element, in_rpr, in_ppr, &mut paragraph, &mut run_style)?,
                 }
             }
@@ -201,14 +231,7 @@ fn parse_styled_blocks(xml: &str) -> Result<Vec<StyledBlock>, String> {
                         if let Some(cell) = cell.as_mut() {
                             cell.push(styled);
                         } else if table_depth == 0 {
-                            blocks.push(match heading {
-                                Some(level) => StyledBlock::Heading {
-                                    level,
-                                    paragraph: styled,
-                                },
-                                None if list => StyledBlock::List(styled),
-                                None => StyledBlock::Paragraph(styled),
-                            });
+                            blocks.push(styled_block(heading, list, styled));
                         }
                     }
                 }
@@ -243,6 +266,8 @@ fn parse_styled_blocks(xml: &str) -> Result<Vec<StyledBlock>, String> {
                                 blocks.push(StyledBlock::Table(table));
                             }
                         }
+                        blocks.extend((0..table_breaks).map(|_| StyledBlock::PageBreak));
+                        table_breaks = 0;
                     }
                 }
                 _ => {}
@@ -253,6 +278,29 @@ fn parse_styled_blocks(xml: &str) -> Result<Vec<StyledBlock>, String> {
         }
     }
     Ok(blocks)
+}
+
+fn styled_block(heading: Option<u8>, list: bool, paragraph: StyledParagraph) -> StyledBlock {
+    match heading {
+        Some(level) => StyledBlock::Heading { level, paragraph },
+        None if list => StyledBlock::List(paragraph),
+        None => StyledBlock::Paragraph(paragraph),
+    }
+}
+
+fn push_page_break(paragraph: &mut Option<ParagraphBuilder>, blocks: &mut Vec<StyledBlock>) {
+    if let Some(builder) = paragraph.as_mut() {
+        let next = ParagraphBuilder {
+            heading: builder.heading,
+            align: builder.align,
+            list: builder.list,
+            ..Default::default()
+        };
+        if let Some((heading, list, styled)) = std::mem::replace(builder, next).finish() {
+            blocks.push(styled_block(heading, list, styled));
+        }
+    }
+    blocks.push(StyledBlock::PageBreak);
 }
 
 fn push_control(paragraph: &mut Option<ParagraphBuilder>, style: &TextStyle, character: char) {
@@ -348,6 +396,7 @@ fn paragraph_text(paragraph: &StyledParagraph) -> String {
 
 fn plain_block(block: &StyledBlock) -> Block {
     match block {
+        StyledBlock::PageBreak => Block::Paragraph(String::new()),
         StyledBlock::Heading { level, paragraph } => Block::Heading {
             level: *level,
             text: paragraph_text(paragraph),
@@ -366,6 +415,24 @@ fn plain_block(block: &StyledBlock) -> Block {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn preserves_explicit_page_breaks_between_text_runs() {
+        let xml = r#"<w:document><w:body><w:p><w:r><w:t>Before</w:t><w:br w:type="page"/><w:t>After</w:t><w:lastRenderedPageBreak/><w:t>End</w:t></w:r></w:p></w:body></w:document>"#;
+        let blocks = parse_styled_blocks(xml).unwrap();
+        assert_eq!(blocks.len(), 5);
+        assert!(
+            matches!(&blocks[0], StyledBlock::Paragraph(paragraph) if paragraph.runs[0].text == "Before")
+        );
+        assert!(matches!(&blocks[1], StyledBlock::PageBreak));
+        assert!(
+            matches!(&blocks[2], StyledBlock::Paragraph(paragraph) if paragraph.runs[0].text == "After")
+        );
+        assert!(matches!(&blocks[3], StyledBlock::PageBreak));
+        assert!(
+            matches!(&blocks[4], StyledBlock::Paragraph(paragraph) if paragraph.runs[0].text == "End")
+        );
+    }
 
     #[test]
     fn parses_run_and_paragraph_styles() {

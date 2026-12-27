@@ -80,7 +80,8 @@ package "DOCX" {
  +styled_blocks: Vec<StyledBlock> }
  class StyledParagraph { +runs: Vec<TextRun>
  +align: TextAlign }
- enum StyledBlock { Heading
+ enum StyledBlock { PageBreak
+ Heading
  Paragraph
  List
  Table }
@@ -124,11 +125,12 @@ package "Desktop views" {
  class "viewer" as ViewerUI <<module>> { +show(): ViewerAction }
  class ViewerState {
   +selected_sheet: usize
+  +zoom: f32
+  +presenting: bool
   -selected_slide: usize
   -search: String
  }
- enum ViewerAction { ExportSheet
- SaveMedia }
+ enum ViewerAction { ExportSheet }
  class "tools" as ToolsUI <<module>> { +show(): ToolAction }
  class DocumentInfo {
   -size: Result<u64>

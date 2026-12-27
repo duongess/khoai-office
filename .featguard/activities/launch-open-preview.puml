@@ -20,20 +20,20 @@ else (no)
   stop
  endif
 endif
-:Clear previous document and viewer state;
+:Clear previous document viewer zoom and presentation state;
 :Increment load identifier;
-:Parse values, styled runs, and DocumentInfo on a worker thread;
+:Parse values styled runs page breaks and DocumentInfo on a worker thread;
 if (Result has current load identifier?) then (yes)
  if (Parse succeeded?) then (yes)
   if (Spreadsheet?) then (yes)
    :Show formatted dates in a light grid with subtle borders;
   else (no)
    if (DOCX?) then (yes)
-    :Show left-aligned default paragraphs and clean list gutters;
+    :Show centered separated pages with explicit or visual page splits;
     :Draw table cells only for table blocks;
    else (PPTX)
-    :Scale slide and shape coordinates into the 16:9 canvas;
-    :Stack shapes without coordinates at slide width;
+    :Show centered slide canvas and slide thumbnails;
+    :Scale positioned shapes into the 16:9 canvas;
    endif
   endif
  else (no)

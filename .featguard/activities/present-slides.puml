@@ -1,0 +1,19 @@
+@startuml
+title Present slides fullscreen
+start
+:Open a PPTX and click Present;
+:Request fullscreen and hide toolbars and sidebar;
+:Fit active slide to the available 16:9 viewport;
+repeat
+ if (Right arrow or Space?) then (yes)
+  :Advance to next slide within bounds;
+ else (no)
+  if (Left arrow?) then (yes)
+   :Move to previous slide within bounds;
+  endif
+ endif
+ :Render centered active slide;
+repeat while (Escape not pressed?) is (yes)
+:Exit presentation mode and leave fullscreen;
+stop
+@enduml

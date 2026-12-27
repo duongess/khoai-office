@@ -6,15 +6,16 @@ start
 if (Spreadsheet?) then (yes)
  :Select a sheet tab at the bottom;
  :Filter rows by case-insensitive cell matches;
- :Render visible styled cells in a virtualized grid with sticky column letters and row numbers;
+ :Render visible cells in a virtualized light grid with sticky headers;
 else (no)
  if (DOCX?) then (yes)
   :Filter headings paragraphs lists and tables by text;
-  :Render selectable styled runs on a centered page;
+  :Use explicit page-break markers or estimated page splits;
+  :Render selectable styled runs on separated centered pages;
  else (PPTX)
   :Count matching slides and select a match if needed;
-  :Choose a slide in the sidebar;
-  :Render styled runs and supported image previews in a 16:9 canvas;
+  :Choose a slide thumbnail in the sidebar;
+  :Render styled runs and supported image previews on a centered 16:9 canvas;
  endif
 endif
 stop

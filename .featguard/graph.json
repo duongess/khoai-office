@@ -18,7 +18,7 @@
       "invariants": [
         "The project is a Rust 2021 package named khoai-office with a single native binary and a Cargo lockfile.",
         "Pull requests and pushes to main run cargo test --locked and cargo build --release --locked on Ubuntu 22.04.",
-        "The release workflow runs on Cargo.toml changes to main or manual dispatch and skips publication if the v<manifest version> tag already exists.",
+        "The release workflow runs on Cargo.toml changes to main or manual dispatch and skips publication if the v\u003cmanifest version\u003e tag already exists.",
         "The Debian installer packages target/release/khoai-office under usr/bin, is built on Ubuntu 22.04, and must require no GLIBC version newer than 2.35.",
         "Release validation installs the generated .deb on Debian 12 and invokes khoai-office --help before publishing the installer as a GitHub release asset.",
         "The Debian package depends on Liberation fonts, Carlito, and Caladea for metric-compatible Office text.",
@@ -46,7 +46,7 @@
     "desktop-shell": {
       "id": "desktop-shell",
       "name": "Desktop application and task orchestration",
-      "description": "Start the native egui application, install system Office-compatible and Unicode fonts, load optional CLI files, and coordinate viewer, tools, settings, cloud editing, and local-app handoff through background tasks.",
+      "description": "Start the native egui application, install system Office-compatible and Unicode fonts, load optional CLI files, and coordinate zoom, slideshow, viewer, tools, settings, cloud editing, and local-app handoff through background tasks.",
       "files": [
         "src/main.rs",
         "src/app.rs",
@@ -70,7 +70,9 @@
         "File picking, document loading, exports, image extraction, PDF conversion, account operations, cloud upload, and external opening run on spawned threads that report through an mpsc channel and request UI repaint.",
         "Opening a new file resets document, viewer, tools, and pending cloud state; load_id rejects stale load and tool completion events from an older file.",
         "Edit on Cloud checks accounts lazily, automatically uploads when exactly one provider is connected, offers a choice otherwise, and offers manual upload after connection or upload failure.",
-        "Cloud upload opens the returned editor URL in the default browser; local documents remain unchanged by cloud edits."
+        "Cloud upload opens the returned editor URL in the default browser; local documents remain unchanged by cloud edits.",
+        "The top toolbar places Edit on Cloud at the far right; viewer keyboard shortcuts adjust or reset zoom, and presentation shortcuts navigate slides and exit fullscreen.",
+        "Presentation mode requests fullscreen and hides the application toolbar and status bar until Escape exits."
       ]
     },
     "document-services": {
@@ -215,7 +217,7 @@
     "text-document-engine": {
       "id": "text-document-engine",
       "name": "DOCX text extraction",
-      "description": "Read DOCX document XML into read-only headings, paragraphs, lists, and simple tables with styled text runs and paragraph alignment.",
+      "description": "Read DOCX document XML into read-only styled blocks, including explicit page-break markers, headings, paragraphs, lists, and simple tables.",
       "files": [
         "src/core/docx.rs"
       ],
@@ -225,7 +227,8 @@
       "invariants": [
         "DOCX input is read from word/document.xml inside a ZIP archive; a missing body is an error.",
         "Title and Subtitle map to heading level 1; Heading1 through Heading9 and outline levels produce heading blocks.",
-        "Nonempty paragraph text is trimmed; tabs and line breaks are preserved as control characters; text inside table cells is grouped into rows and tables.",
+        "Nonempty paragraph text is trimmed; tabs and non-page line breaks are preserved as control characters; text inside table cells is grouped into rows and tables.",
+        "Explicit w:br type=page and w:lastRenderedPageBreak elements produce StyledBlock::PageBreak markers while preserving text on both sides; breaks inside a table are emitted after that table.",
         "The reader only extracts structured text and does not write to the source document.",
         "Run properties retain bold, italic, underline, color, highlight or shading, half-point size, and font family; paragraph alignment and list identity are retained for preview.",
         "Paragraphs without an explicit w:jc alignment default to Left."
@@ -270,7 +273,7 @@
     "viewer-ui": {
       "id": "viewer-ui",
       "name": "Read-only document viewer",
-      "description": "Render light spreadsheet grids, DOCX pages, and positioned PPTX slide canvases with preserved text styles, navigation, search, previews, and asset actions.",
+      "description": "Render zoomable light spreadsheet grids, separated DOCX pages, and centered PPTX slide canvases with slide thumbnails, fullscreen presentation, preserved text styles, navigation, and search.",
       "files": [
         "src/ui/viewer.rs"
       ],
@@ -282,14 +285,16 @@
         "text-style-core"
       ],
       "invariants": [
-        "The viewer renders only a loaded Document and exposes ExportSheet or SaveMedia actions instead of modifying document data.",
+        "The viewer renders only a loaded Document and exposes ExportSheet actions instead of modifying document data.",
         "Spreadsheet tabs select sheets; search matches cells case-insensitively and TableBuilder virtualizes visible rows, displaying blanks for short rows.",
         "DOCX search filters complete heading, paragraph, or table blocks by case-insensitive text while keeping labels selectable for copying.",
         "PPTX slides are navigated by index; text search counts matching slides and moves selection to the first match when needed.",
-        "Only PNG, JPEG, GIF, WebP, and BMP linked media are previewed as images; all embedded media can be offered for separate saving.",
-        "Spreadsheet previews show sticky lettered columns, row numbers, styled cells, and bottom sheet tabs on a light surface with dark default text and subtle grid borders.",
-        "DOCX previews use a centered selectable page; list indentation has no gutter bar, and only table blocks render a table grid.",
-        "PPTX previews use a slide sidebar and a 16:9 canvas; positioned text and image shapes are bounded to scaled slide rectangles, while shapes without geometry stack at slide width."
+        "Only PNG, JPEG, GIF, WebP, and BMP linked media are previewed as images; image extraction remains available in Tools.",
+        "Spreadsheet previews show light gray sticky lettered columns and row numbers, white default cells, subtle contiguous grid borders, and bottom sheet tabs without horizontal scrollbar overlap.",
+        "DOCX previews use centered separate pages at explicit page breaks, or estimated visual splits when no explicit breaks exist; list indentation has no gutter bar, and only table blocks render a table grid.",
+        "PPTX previews use a slide thumbnail sidebar and centered 16:9 canvas; positioned text and image shapes are bounded to scaled slide rectangles, while shapes without geometry stack at slide width.",
+        "Viewer zoom defaults to 1.0, stays within 0.5 through 2.5, and scales spreadsheet typography and dimensions, DOCX page width and typography, and PPTX canvases.",
+        "Presentation mode hides viewer controls and the slide sidebar, fits the active slide to the viewport, and supports previous, next, and exit keyboard actions."
       ]
     }
   }

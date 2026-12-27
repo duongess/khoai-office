@@ -22,7 +22,6 @@ enum TaskResult {
         success: &'static str,
         result: Result<(), String>,
     },
-    Exported(Result<Option<PathBuf>, String>),
     ToolExported {
         id: u64,
         result: Result<Option<PathBuf>, String>,
@@ -373,31 +372,6 @@ impl OfficeApp {
         });
     }
 
-    fn save_media(&mut self, index: usize) {
-        let Some(Document::Presentation(presentation)) = &self.document else {
-            return;
-        };
-        let Some(media) = presentation.media.get(index).cloned() else {
-            return;
-        };
-        let file_name = media.path.rsplit('/').next().unwrap_or("media").to_owned();
-        let sender = self.sender.clone();
-        let ctx = self.ctx.clone();
-        self.status = "Choose a path for the embedded file".into();
-        std::thread::spawn(move || {
-            let result = rfd::FileDialog::new()
-                .set_file_name(file_name)
-                .save_file()
-                .map(|output| {
-                    core::pptx::export_media(&media, &output)?;
-                    Ok(output)
-                })
-                .transpose();
-            let _ = sender.send(TaskResult::Exported(result));
-            ctx.request_repaint();
-        });
-    }
-
     fn poll_tasks(&mut self) {
         while let Ok(event) = self.receiver.try_recv() {
             match event {
@@ -430,13 +404,6 @@ impl OfficeApp {
                     self.status = match result {
                         Ok(()) => success.into(),
                         Err(error) => format!("Could not open: {error}"),
-                    };
-                }
-                TaskResult::Exported(result) => {
-                    self.status = match result {
-                        Ok(Some(path)) => format!("Exported {}", path.display()),
-                        Ok(None) => "Export canceled".into(),
-                        Err(error) => format!("Could not export: {error}"),
                     };
                 }
                 TaskResult::ToolExported { id, result } => {
@@ -637,44 +604,90 @@ impl eframe::App for OfficeApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.poll_tasks();
 
-        egui::TopBottomPanel::top("toolbar").show(ctx, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                if ui
-                    .add_enabled(!self.choosing_file, egui::Button::new("Open File"))
-                    .clicked()
-                {
-                    self.pick_file();
-                }
-                let has_file = self.current_file.is_some();
-                if ui
-                    .add_enabled(
-                        has_file && !self.cloud_busy && !self.account_busy.iter().any(|busy| *busy),
-                        egui::Button::new("Edit on Cloud"),
-                    )
-                    .clicked()
-                {
-                    self.edit_on_cloud();
-                }
-                if ui
-                    .add_enabled(has_file, egui::Button::new("Open in Local App"))
-                    .clicked()
-                {
-                    if let Some(path) = self.current_file.clone() {
-                        self.spawn_action("Opened in local app", move || {
-                            open::that(path).map_err(|error| error.to_string())
-                        });
-                    }
-                }
-                ui.separator();
-                ui.selectable_value(&mut self.tab, Tab::Viewer, "Viewer");
-                ui.selectable_value(&mut self.tab, Tab::Tools, "Tools");
-                ui.selectable_value(&mut self.tab, Tab::Settings, "Settings");
+        if self.viewer.presenting {
+            let key = ctx.input(|input| {
+                [
+                    egui::Key::Escape,
+                    egui::Key::ArrowRight,
+                    egui::Key::Space,
+                    egui::Key::ArrowLeft,
+                ]
+                .into_iter()
+                .find(|key| input.key_pressed(*key))
             });
-        });
+            if let (Some(key), Some(Document::Presentation(presentation))) = (key, &self.document) {
+                self.viewer.presentation_key(key, presentation.slides.len());
+                if !self.viewer.presenting {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
+                }
+            }
+        } else if self.tab == Tab::Viewer {
+            let zoom_key = ctx.input(|input| {
+                if !input.modifiers.ctrl {
+                    return None;
+                }
+                if input.key_pressed(egui::Key::Num0) {
+                    Some(0)
+                } else if input.key_pressed(egui::Key::Equals) || input.key_pressed(egui::Key::Plus)
+                {
+                    Some(1)
+                } else if input.key_pressed(egui::Key::Minus) {
+                    Some(-1)
+                } else {
+                    None
+                }
+            });
+            match zoom_key {
+                Some(0) => self.viewer.zoom = 1.0,
+                Some(delta) => self.viewer.adjust_zoom(delta as f32 * 0.1),
+                None => {}
+            }
+        }
 
-        egui::TopBottomPanel::bottom("status").show(ctx, |ui| {
-            ui.label(&self.status);
-        });
+        if !self.viewer.presenting {
+            egui::TopBottomPanel::top("toolbar").show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    if ui
+                        .add_enabled(!self.choosing_file, egui::Button::new("Open File"))
+                        .clicked()
+                    {
+                        self.pick_file();
+                    }
+                    let has_file = self.current_file.is_some();
+                    if ui
+                        .add_enabled(has_file, egui::Button::new("Open in Local App"))
+                        .clicked()
+                    {
+                        if let Some(path) = self.current_file.clone() {
+                            self.spawn_action("Opened in local app", move || {
+                                open::that(path).map_err(|error| error.to_string())
+                            });
+                        }
+                    }
+                    ui.separator();
+                    ui.selectable_value(&mut self.tab, Tab::Viewer, "Viewer");
+                    ui.selectable_value(&mut self.tab, Tab::Tools, "Tools");
+                    ui.selectable_value(&mut self.tab, Tab::Settings, "Settings");
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui
+                            .add_enabled(
+                                has_file
+                                    && !self.cloud_busy
+                                    && !self.account_busy.iter().any(|busy| *busy),
+                                egui::Button::new("Edit on Cloud"),
+                            )
+                            .clicked()
+                        {
+                            self.edit_on_cloud();
+                        }
+                    });
+                });
+            });
+
+            egui::TopBottomPanel::bottom("status").show(ctx, |ui| {
+                ui.label(&self.status);
+            });
+        }
 
         if self.tab == Tab::Settings
             && self
@@ -685,57 +698,63 @@ impl eframe::App for OfficeApp {
             self.refresh_accounts();
         }
 
-        egui::CentralPanel::default().show(ctx, |ui| match self.tab {
-            Tab::Viewer => {
-                if let Some(action) = ui::viewer::show(
-                    ui,
-                    self.current_file.as_deref(),
-                    self.document.as_ref(),
-                    &mut self.viewer,
-                    self.loading,
-                ) {
-                    match action {
-                        ui::viewer::ViewerAction::ExportSheet(format) => {
-                            self.export_selected_sheet(format)
+        egui::CentralPanel::default()
+            .frame(if self.viewer.presenting {
+                egui::Frame::NONE
+            } else {
+                egui::Frame::central_panel(&ctx.style())
+            })
+            .show(ctx, |ui| match self.tab {
+                Tab::Viewer => {
+                    if let Some(action) = ui::viewer::show(
+                        ui,
+                        self.current_file.as_deref(),
+                        self.document.as_ref(),
+                        &mut self.viewer,
+                        self.loading,
+                    ) {
+                        match action {
+                            ui::viewer::ViewerAction::ExportSheet(format) => {
+                                self.export_selected_sheet(format)
+                            }
                         }
-                        ui::viewer::ViewerAction::SaveMedia(index) => self.save_media(index),
                     }
                 }
-            }
-            Tab::Tools => {
-                if let Some(action) = ui::tools::show(
-                    ui,
-                    self.current_file.as_deref(),
-                    self.document.as_ref(),
-                    self.document_info.as_ref(),
-                    self.viewer.selected_sheet,
-                    self.extraction_count,
-                    self.tools_busy,
-                    self.loading,
-                ) {
-                    match action {
-                        ui::tools::ToolAction::ExportSheet(format) => {
-                            self.export_selected_sheet(format)
+                Tab::Tools => {
+                    if let Some(action) = ui::tools::show(
+                        ui,
+                        self.current_file.as_deref(),
+                        self.document.as_ref(),
+                        self.document_info.as_ref(),
+                        self.viewer.selected_sheet,
+                        self.extraction_count,
+                        self.tools_busy,
+                        self.loading,
+                    ) {
+                        match action {
+                            ui::tools::ToolAction::ExportSheet(format) => {
+                                self.export_selected_sheet(format)
+                            }
+                            ui::tools::ToolAction::ExtractImages => self.extract_images(),
+                            ui::tools::ToolAction::ConvertPdf => self.convert_pdf(),
                         }
-                        ui::tools::ToolAction::ExtractImages => self.extract_images(),
-                        ui::tools::ToolAction::ConvertPdf => self.convert_pdf(),
                     }
                 }
-            }
-            Tab::Settings => {
-                if let Some(action) = ui::settings::show(ui, &self.accounts, &self.account_busy) {
-                    match action {
-                        ui::settings::AccountAction::Connect(provider) => {
-                            self.change_account(provider, true, None)
+                Tab::Settings => {
+                    if let Some(action) = ui::settings::show(ui, &self.accounts, &self.account_busy)
+                    {
+                        match action {
+                            ui::settings::AccountAction::Connect(provider) => {
+                                self.change_account(provider, true, None)
+                            }
+                            ui::settings::AccountAction::Disconnect(provider) => {
+                                self.change_account(provider, false, None)
+                            }
+                            ui::settings::AccountAction::Refresh => self.refresh_accounts(),
                         }
-                        ui::settings::AccountAction::Disconnect(provider) => {
-                            self.change_account(provider, false, None)
-                        }
-                        ui::settings::AccountAction::Refresh => self.refresh_accounts(),
                     }
                 }
-            }
-        });
+            });
         self.show_cloud_dialog(ctx);
     }
 }
