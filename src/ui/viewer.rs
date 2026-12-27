@@ -227,6 +227,9 @@ fn show_spreadsheet(
     });
     let columns = sheet.column_count.max(1);
     let height = (ui.available_height() - 44.0).max(120.0);
+    let mut overlay_widths = Vec::new();
+    let mut overlay_heights = Vec::new();
+    let mut vertical_offset = 0.0;
     ui.scope(|ui| {
         *ui.visuals_mut() = egui::Visuals::light();
         ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
@@ -238,10 +241,10 @@ fn show_spreadsheet(
             |ui| {
                 ui.painter()
                     .rect_filled(ui.max_rect(), 0.0, egui::Color32::WHITE);
-                egui::ScrollArea::horizontal()
+                let horizontal = egui::ScrollArea::horizontal()
                     .id_salt("sheet_horizontal")
                     .show(ui, |ui| {
-                        TableBuilder::new(ui)
+                        let body_output = TableBuilder::new(ui)
                             .id_salt((sheet_index, (state.zoom * 10.0).round() as i32))
                             .striped(false)
                             .resizable(true)
@@ -252,13 +255,13 @@ fn show_spreadsheet(
                             .columns(Column::initial(160.0 * state.zoom).resizable(true), columns)
                             .header(header_height, |mut header| {
                                 header.col(|ui| {
-                                    sheet_grid_fill(ui, egui::Color32::from_gray(242));
+                                    sheet_grid_fill(ui, sheet_header_fill());
                                     sheet_grid_border(ui, true, true);
                                     ui.strong("");
                                 });
                                 for column in 0..columns {
                                     header.col(|ui| {
-                                        sheet_grid_fill(ui, egui::Color32::from_gray(242));
+                                        sheet_grid_fill(ui, sheet_header_fill());
                                         sheet_grid_border(ui, true, false);
                                         sheet_cell_label(
                                             ui,
@@ -272,63 +275,83 @@ fn show_spreadsheet(
                             })
                             .body(|body| {
                                 let widths = body.widths().to_vec();
-                                let heights = (0..row_count).map(|visible_index| {
-                                    let index = if query.is_empty() {
-                                        visible_index
-                                    } else {
-                                        state.filtered_rows[visible_index]
-                                    };
-                                    sheet_row_height(sheet, index, &widths, state.zoom)
-                                });
-                                body.heterogeneous_rows(heights, |mut row| {
-                                    let index = if query.is_empty() {
-                                        row.index()
-                                    } else {
-                                        state.filtered_rows[row.index()]
-                                    };
-                                    row.col(|ui| {
-                                        sheet_grid_fill(ui, egui::Color32::from_gray(242));
-                                        sheet_grid_border(ui, false, true);
-                                        sheet_cell_label(
-                                            ui,
-                                            egui::RichText::new((index + 1).to_string())
-                                                .size(14.0 * state.zoom)
-                                                .strong(),
-                                            state.zoom,
-                                        );
-                                    });
-                                    for column in 0..columns {
+                                overlay_widths = widths.clone();
+                                overlay_heights = (0..row_count)
+                                    .map(|visible_index| {
+                                        let index = if query.is_empty() {
+                                            visible_index
+                                        } else {
+                                            state.filtered_rows[visible_index]
+                                        };
+                                        sheet_row_height(sheet, index, &widths, state.zoom)
+                                    })
+                                    .collect();
+                                body.heterogeneous_rows(
+                                    overlay_heights.iter().copied(),
+                                    |mut row| {
+                                        let index = if query.is_empty() {
+                                            row.index()
+                                        } else {
+                                            state.filtered_rows[row.index()]
+                                        };
                                         row.col(|ui| {
-                                            let style = sheet.styles.get(&(index, column));
-                                            sheet_grid_fill(
+                                            sheet_grid_fill(ui, sheet_header_fill());
+                                            sheet_grid_border(ui, false, true);
+                                            sheet_cell_label(
                                                 ui,
-                                                style
-                                                    .and_then(|style| style.bg_color)
-                                                    .map(color)
-                                                    .unwrap_or(egui::Color32::WHITE),
+                                                egui::RichText::new((index + 1).to_string())
+                                                    .size(14.0 * state.zoom)
+                                                    .strong(),
+                                                state.zoom,
                                             );
-                                            sheet_grid_border(ui, false, false);
-                                            let text = sheet.rows[index]
-                                                .get(column)
-                                                .map(String::as_str)
-                                                .unwrap_or("");
-                                            let default = egui::Color32::from_gray(30);
-                                            let rich = style
-                                                .map(|style| {
-                                                    cell_text(text, style, default, state.zoom)
-                                                })
-                                                .unwrap_or_else(|| {
-                                                    egui::RichText::new(text)
-                                                        .size(14.0 * state.zoom)
-                                                        .color(default)
-                                                });
-                                            sheet_cell_label(ui, rich, state.zoom);
                                         });
-                                    }
-                                });
+                                        for column in 0..columns {
+                                            row.col(|ui| {
+                                                let style = sheet.styles.get(&(index, column));
+                                                sheet_grid_fill(
+                                                    ui,
+                                                    style
+                                                        .and_then(|style| style.bg_color)
+                                                        .map(color)
+                                                        .unwrap_or(egui::Color32::WHITE),
+                                                );
+                                                sheet_grid_border(ui, false, false);
+                                                let text = sheet.rows[index]
+                                                    .get(column)
+                                                    .map(String::as_str)
+                                                    .unwrap_or("");
+                                                let default = egui::Color32::from_gray(30);
+                                                let rich = style
+                                                    .map(|style| {
+                                                        cell_text(text, style, default, state.zoom)
+                                                    })
+                                                    .unwrap_or_else(|| {
+                                                        egui::RichText::new(text)
+                                                            .size(14.0 * state.zoom)
+                                                            .color(default)
+                                                    });
+                                                sheet_cell_label(ui, rich, state.zoom);
+                                            });
+                                        }
+                                    },
+                                );
                             });
+                        vertical_offset = body_output.state.offset.y;
                         ui.add_space(18.0);
                     });
+                paint_sheet_frozen_headers(
+                    ui,
+                    horizontal.inner_rect,
+                    horizontal.state.offset.x,
+                    vertical_offset,
+                    header_height,
+                    table_height,
+                    &overlay_widths,
+                    &overlay_heights,
+                    &state.filtered_rows,
+                    query.is_empty(),
+                    state.zoom,
+                );
             },
         );
     });
@@ -339,6 +362,156 @@ fn show_spreadsheet(
         }
     });
     export
+}
+
+fn sheet_header_fill() -> egui::Color32 {
+    egui::Color32::from_rgb(0xF0, 0xF2, 0xF5)
+}
+
+fn paint_sheet_frozen_headers(
+    ui: &mut egui::Ui,
+    viewport: egui::Rect,
+    horizontal_offset: f32,
+    vertical_offset: f32,
+    header_height: f32,
+    table_height: f32,
+    widths: &[f32],
+    heights: &[f32],
+    filtered_rows: &[usize],
+    unfiltered: bool,
+    zoom: f32,
+) {
+    let Some(&row_width) = widths.first() else {
+        return;
+    };
+    let header =
+        egui::Rect::from_min_size(viewport.min, egui::vec2(viewport.width(), header_height));
+    let body = egui::Rect::from_min_max(
+        egui::pos2(viewport.left(), header.bottom()),
+        egui::pos2(
+            viewport.right(),
+            (header.bottom() + table_height).min(viewport.bottom()),
+        ),
+    );
+    let frozen = egui::Rect::from_min_max(
+        viewport.min,
+        egui::pos2(
+            (viewport.left() + row_width).min(viewport.right()),
+            body.bottom(),
+        ),
+    );
+    let pixel = 1.0 / ui.ctx().pixels_per_point();
+    let border = egui::Stroke::new(pixel, egui::Color32::from_rgb(0xD0, 0xD7, 0xDE));
+    let align = |value: f32| (value / pixel).round() * pixel - pixel / 2.0;
+    let painter = ui.painter_at(header);
+    painter.rect_filled(header, 0.0, sheet_header_fill());
+    let mut x = viewport.left() + row_width - horizontal_offset;
+    for (column, &width) in widths.iter().enumerate().skip(1) {
+        let rect = egui::Rect::from_min_size(
+            egui::pos2(x, header.top()),
+            egui::vec2(width, header_height),
+        );
+        let visible = rect.intersect(header).intersect(egui::Rect::from_min_max(
+            egui::pos2(frozen.right(), header.top()),
+            header.right_bottom(),
+        ));
+        if visible.is_positive() {
+            sheet_header_text(&painter, rect.center(), &column_label(column - 1), zoom);
+            painter.line_segment(
+                [
+                    egui::pos2(align(rect.right()), header.top()),
+                    egui::pos2(align(rect.right()), header.bottom()),
+                ],
+                border,
+            );
+        }
+        x += width;
+    }
+    painter.line_segment(
+        [
+            egui::pos2(header.left(), align(header.bottom())),
+            egui::pos2(header.right(), align(header.bottom())),
+        ],
+        border,
+    );
+
+    let frozen_body = frozen.intersect(body);
+    let pinned = ui.painter_at(frozen_body);
+    pinned.rect_filled(frozen_body, 0.0, sheet_header_fill());
+    let mut y = body.top() - vertical_offset;
+    for (visible_index, &row_height) in heights.iter().enumerate() {
+        let rect = egui::Rect::from_min_size(
+            egui::pos2(frozen.left(), y),
+            egui::vec2(frozen.width(), row_height),
+        );
+        if rect.bottom() >= body.top() && rect.top() <= body.bottom() {
+            sheet_header_text(
+                &pinned,
+                rect.center(),
+                &(if unfiltered {
+                    visible_index
+                } else {
+                    filtered_rows[visible_index]
+                } + 1)
+                    .to_string(),
+                zoom,
+            );
+            pinned.line_segment(
+                [
+                    egui::pos2(frozen.left(), align(rect.bottom())),
+                    egui::pos2(frozen.right(), align(rect.bottom())),
+                ],
+                border,
+            );
+        }
+        y += row_height;
+        if y > body.bottom() {
+            break;
+        }
+    }
+    pinned.line_segment(
+        [
+            egui::pos2(align(frozen.right()), frozen_body.top()),
+            egui::pos2(align(frozen.right()), frozen_body.bottom()),
+        ],
+        border,
+    );
+    let corner = frozen.intersect(header);
+    let corner_painter = ui.painter_at(corner);
+    corner_painter.rect_filled(corner, 0.0, sheet_header_fill());
+    corner_painter.line_segment(
+        [
+            egui::pos2(frozen.left(), align(header.bottom())),
+            egui::pos2(frozen.right(), align(header.bottom())),
+        ],
+        border,
+    );
+    corner_painter.line_segment(
+        [
+            egui::pos2(align(frozen.right()), corner.top()),
+            egui::pos2(align(frozen.right()), corner.bottom()),
+        ],
+        border,
+    );
+}
+
+fn sheet_header_text(painter: &egui::Painter, center: egui::Pos2, text: &str, zoom: f32) {
+    let font = egui::FontId::proportional(14.0 * zoom);
+    let color = egui::Color32::from_rgb(0x25, 0x2B, 0x32);
+    painter.text(
+        center,
+        egui::Align2::CENTER_CENTER,
+        text,
+        font.clone(),
+        color,
+    );
+    painter.text(
+        center + egui::vec2(0.6 / painter.ctx().pixels_per_point(), 0.0),
+        egui::Align2::CENTER_CENTER,
+        text,
+        font,
+        color,
+    );
 }
 
 fn sheet_row_height(sheet: &core::xlsx::Sheet, row: usize, widths: &[f32], zoom: f32) -> f32 {
@@ -570,16 +743,84 @@ fn render_docx_block(ui: &mut egui::Ui, styled: &StyledBlock, zoom: f32) {
             ui.add_space(8.0 * zoom);
         }
         StyledBlock::Table(rows) => {
-            egui::Grid::new(ui.next_auto_id())
-                .striped(true)
-                .show(ui, |ui| {
-                    for row in rows {
-                        for cell in row {
-                            show_paragraph(ui, cell, 12.0, egui::Color32::BLACK, false, zoom);
+            let columns = rows.iter().map(Vec::len).max().unwrap_or(0);
+            if columns > 0 {
+                let width = ui.available_width();
+                let column_width = width / columns as f32;
+                let padding = 8.0 * zoom;
+                let pixel = 1.0 / ui.ctx().pixels_per_point();
+                let stroke = egui::Stroke::new(pixel, egui::Color32::from_rgb(0xD0, 0xD7, 0xDE));
+                ui.scope(|ui| {
+                    ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+                    for (row_index, row) in rows.iter().enumerate() {
+                        let response = ui
+                            .horizontal_top(|ui| {
+                                for column in 0..columns {
+                                    ui.allocate_ui_with_layout(
+                                        egui::vec2(column_width, 0.0),
+                                        egui::Layout::top_down(egui::Align::LEFT),
+                                        |cell_ui| {
+                                            cell_ui.set_width(column_width);
+                                            cell_ui.add_space(padding);
+                                            cell_ui.horizontal(|line_ui| {
+                                                line_ui.add_space(padding);
+                                                line_ui.allocate_ui_with_layout(
+                                                    egui::vec2(
+                                                        (column_width - 2.0 * padding).max(1.0),
+                                                        0.0,
+                                                    ),
+                                                    egui::Layout::top_down(egui::Align::LEFT),
+                                                    |text_ui| {
+                                                        text_ui.set_width(
+                                                            (column_width - 2.0 * padding).max(1.0),
+                                                        );
+                                                        if let Some(cell) = row.get(column) {
+                                                            show_paragraph(
+                                                                text_ui,
+                                                                cell,
+                                                                12.0,
+                                                                egui::Color32::BLACK,
+                                                                false,
+                                                                zoom,
+                                                            );
+                                                        }
+                                                    },
+                                                );
+                                            });
+                                            cell_ui.add_space(padding);
+                                        },
+                                    );
+                                }
+                            })
+                            .response;
+                        let rect = response.rect;
+                        let align = |value: f32| (value / pixel).round() * pixel - pixel / 2.0;
+                        if row_index == 0 {
+                            ui.painter().line_segment(
+                                [
+                                    egui::pos2(rect.left(), align(rect.top())),
+                                    egui::pos2(rect.right(), align(rect.top())),
+                                ],
+                                stroke,
+                            );
                         }
-                        ui.end_row();
+                        ui.painter().line_segment(
+                            [
+                                egui::pos2(rect.left(), align(rect.bottom())),
+                                egui::pos2(rect.right(), align(rect.bottom())),
+                            ],
+                            stroke,
+                        );
+                        for column in 0..=columns {
+                            let x = align(rect.left() + column as f32 * column_width);
+                            ui.painter().line_segment(
+                                [egui::pos2(x, rect.top()), egui::pos2(x, rect.bottom())],
+                                stroke,
+                            );
+                        }
                     }
                 });
+            }
             ui.add_space(10.0 * zoom);
         }
     }

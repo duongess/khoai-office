@@ -28,9 +28,9 @@ rectangle "khoai-office" {
 }
 User --> Open
 note right of Open
- DOCX page breaks separate centered pages.
- PPTX slides use thumbnails and slide coordinates.
- Spreadsheet dates and cells use padded previews with a complete grid.
+ DOCX page breaks separate centered pages with full-width bordered tables.
+ PPTX slides use thumbnails and slide coordinates, selecting one AlternateContent branch.
+ Spreadsheet dates and cells use padded previews with a complete grid and frozen headers.
 end note
 User --> Search
 User --> Info

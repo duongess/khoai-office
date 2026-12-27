@@ -1,6 +1,6 @@
 use crate::core::style::{rgb, TextRun, TextStyle};
 use quick_xml::events::{BytesStart, Event};
-use quick_xml::Reader;
+use quick_xml::{Reader, Writer};
 use std::collections::hash_map::DefaultHasher;
 use std::fs::{File, OpenOptions};
 use std::hash::{Hash, Hasher};
@@ -284,7 +284,8 @@ fn parse_slide(
     ),
     String,
 > {
-    let mut reader = Reader::from_str(xml);
+    let resolved = resolve_alternate_content(xml)?;
+    let mut reader = Reader::from_str(&resolved);
     let mut paragraphs = Vec::new();
     let mut styled_paragraphs = Vec::new();
     let mut paragraph: Option<Vec<TextRun>> = None;
@@ -455,6 +456,135 @@ fn parse_slide(
         }
     }
     Ok((paragraphs, styled_paragraphs, relation_ids, shapes))
+}
+
+fn resolve_alternate_content(xml: &str) -> Result<String, String> {
+    let mut reader = Reader::from_str(xml);
+    let mut writer = Writer::new(Vec::new());
+    loop {
+        match reader.read_event() {
+            Ok(Event::Start(element))
+                if local_name(element.name().as_ref()) == b"AlternateContent" =>
+            {
+                let mut choice = None;
+                let mut fallback = None;
+                loop {
+                    match reader.read_event() {
+                        Ok(Event::Start(branch))
+                            if local_name(branch.name().as_ref()) == b"Choice" =>
+                        {
+                            let content = read_alternate_branch(&mut reader, b"Choice")?;
+                            let content = resolve_alternate_content(&content)?;
+                            if choice.is_none() && has_renderable_shape(&content)? {
+                                choice = Some(content);
+                            }
+                        }
+                        Ok(Event::Start(branch))
+                            if local_name(branch.name().as_ref()) == b"Fallback" =>
+                        {
+                            let content = read_alternate_branch(&mut reader, b"Fallback")?;
+                            fallback = Some(resolve_alternate_content(&content)?);
+                        }
+                        Ok(Event::End(end))
+                            if local_name(end.name().as_ref()) == b"AlternateContent" =>
+                        {
+                            break
+                        }
+                        Ok(Event::Eof) => return Err("Unclosed AlternateContent".into()),
+                        Err(error) => return Err(format!("Could not parse slide XML: {error}")),
+                        _ => {}
+                    }
+                }
+                if let Some(content) = choice.or(fallback) {
+                    writer.get_mut().extend_from_slice(content.as_bytes());
+                }
+            }
+            Ok(Event::Eof) => break,
+            Ok(event) => writer
+                .write_event(event)
+                .map_err(|error| error.to_string())?,
+            Err(error) => return Err(format!("Could not parse slide XML: {error}")),
+        }
+    }
+    String::from_utf8(writer.into_inner()).map_err(|error| error.to_string())
+}
+
+fn read_alternate_branch(reader: &mut Reader<&[u8]>, branch: &[u8]) -> Result<String, String> {
+    let mut writer = Writer::new(Vec::new());
+    let mut depth = 0;
+    loop {
+        match reader.read_event() {
+            Ok(Event::Start(element)) => {
+                depth += 1;
+                writer
+                    .write_event(Event::Start(element))
+                    .map_err(|error| error.to_string())?;
+            }
+            Ok(Event::End(element))
+                if depth == 0 && local_name(element.name().as_ref()) == branch =>
+            {
+                break
+            }
+            Ok(Event::End(element)) => {
+                depth -= 1;
+                writer
+                    .write_event(Event::End(element))
+                    .map_err(|error| error.to_string())?;
+            }
+            Ok(Event::Eof) => return Err("Unclosed AlternateContent branch".into()),
+            Ok(event) => writer
+                .write_event(event)
+                .map_err(|error| error.to_string())?,
+            Err(error) => return Err(format!("Could not parse slide XML: {error}")),
+        }
+    }
+    String::from_utf8(writer.into_inner()).map_err(|error| error.to_string())
+}
+
+fn has_renderable_shape(xml: &str) -> Result<bool, String> {
+    let mut reader = Reader::from_str(xml);
+    let mut stack = Vec::new();
+    loop {
+        match reader.read_event() {
+            Ok(Event::Start(element)) => {
+                let name = local_name(element.name().as_ref()).to_vec();
+                if name == b"blip"
+                    && stack.iter().any(|part: &Vec<u8>| part == b"pic")
+                    && attribute(&element, b"embed")?.is_some()
+                {
+                    return Ok(true);
+                }
+                stack.push(name);
+            }
+            Ok(Event::Empty(element)) => {
+                let name = local_name(element.name().as_ref()).to_vec();
+                if name == b"blip"
+                    && stack.iter().any(|part| part == b"pic")
+                    && attribute(&element, b"embed")?.is_some()
+                {
+                    return Ok(true);
+                }
+            }
+            Ok(Event::Text(text))
+                if stack.last().is_some_and(|part| part == b"t")
+                    && stack.iter().any(|part| part == b"sp")
+                    && stack.iter().any(|part| part == b"txBody")
+                    && !text
+                        .unescape()
+                        .map_err(|error| error.to_string())?
+                        .trim()
+                        .is_empty() =>
+            {
+                return Ok(true);
+            }
+            Ok(Event::End(_)) => {
+                stack.pop();
+            }
+            Ok(Event::Eof) => return Ok(false),
+            Err(error) => return Err(format!("Could not parse slide XML: {error}")),
+            _ => {}
+        }
+    }
 }
 
 fn apply_shape_position(
@@ -655,6 +785,26 @@ mod tests {
             })
         );
         assert_eq!(shapes[1].bounds(), None);
+    }
+
+    #[test]
+    fn alternate_content_uses_one_renderable_branch() {
+        let xml = r#"<p:sld><p:spTree>
+            <mc:AlternateContent>
+              <mc:Choice Requires="p14"><p:sp><p:txBody><a:p><a:r><a:t>Choice text</a:t></a:r></a:p></p:txBody></p:sp></mc:Choice>
+              <mc:Fallback><p:sp><p:txBody><a:p><a:r><a:t>Fallback text</a:t></a:r></a:p></p:txBody></p:sp></mc:Fallback>
+            </mc:AlternateContent>
+            <mc:AlternateContent>
+              <mc:Choice Requires="a14"><p:graphicFrame><a:t>raw matrix</a:t></p:graphicFrame></mc:Choice>
+              <mc:Fallback><p:pic><p:blipFill><a:blip r:embed="rId2"/></p:blipFill></p:pic></mc:Fallback>
+            </mc:AlternateContent>
+        </p:spTree></p:sld>"#;
+        let (paragraphs, _, ids, shapes) = parse_slide(xml).unwrap();
+        assert_eq!(paragraphs, ["Choice text"]);
+        assert_eq!(ids, ["rId2"]);
+        assert_eq!(shapes.len(), 2);
+        assert_eq!(shapes[0].paragraphs[0][0].text, "Choice text");
+        assert_eq!(shapes[1].relation_id.as_deref(), Some("rId2"));
     }
 
     #[test]

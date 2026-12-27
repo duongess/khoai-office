@@ -6,12 +6,12 @@ start
 if (Spreadsheet?) then (yes)
  :Select a sheet tab at the bottom;
  :Filter rows by case-insensitive cell matches;
- :Render padded cells in a virtualized light grid with sticky headers and complete borders;
+ :Render padded cells in a virtualized light grid with opaque letter headers, pinned row numbers and corner, and complete borders;
 else (no)
  if (DOCX?) then (yes)
   :Filter headings paragraphs lists and tables by text;
   :Use explicit page-break markers or estimated page splits;
-  :Render selectable styled runs on separated centered pages;
+  :Render selectable styled runs on separated centered pages with full-width bordered table cells;
  else (PPTX)
   :Count matching slides and select a match if needed;
   :Choose a slide thumbnail in the sidebar;

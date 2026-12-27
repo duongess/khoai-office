@@ -26,14 +26,14 @@ endif
 if (Result has current load identifier?) then (yes)
  if (Parse succeeded?) then (yes)
   if (Spreadsheet?) then (yes)
-   :Show formatted dates in a padded light grid with full one-pixel borders and wrapped rows;
+   :Show formatted dates in a padded light grid with frozen opaque headers, full one-pixel borders, and wrapped rows;
   else (no)
    if (DOCX?) then (yes)
     :Show centered separated pages with explicit or visual page splits;
-    :Draw table cells only for table blocks;
+    :Draw full-width evenly sized table cells with padding and one-pixel borders only for table blocks;
    else (PPTX)
     :Show centered slide canvas and slide thumbnails;
-    :Apply nested group geometry and scale positioned shapes into the 16:9 canvas;
+    :Select one renderable AlternateContent branch, then apply nested group geometry and scale positioned shapes into the 16:9 canvas;
     :Paint large images first then clipped wrapped text;
    endif
   endif
