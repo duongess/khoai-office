@@ -14,7 +14,7 @@ else (no)
  if (DOCX?) then (yes)
   :Apply internal 1.4 base scale to page width page height and text;
  else (PPTX)
-  :Apply internal 1.4 base scale to the preview canvas and shape text;
+  :Apply internal 1.4 base scale to the preview canvas, preset shapes, and shape text;
  endif
 endif
 stop

@@ -42,6 +42,15 @@ pub struct SlideShape {
     pub bounds: Option<ShapeBounds>,
     pub paragraphs: Vec<Vec<TextRun>>,
     pub media_path: Option<String>,
+    pub preset: Option<String>,
+    pub fill: Option<[u8; 3]>,
+    pub outline: Option<ShapeOutline>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ShapeOutline {
+    pub width: i64,
+    pub color: [u8; 3],
 }
 
 pub struct Slide {
@@ -60,6 +69,11 @@ struct ShapeBuilder {
     cy: Option<i64>,
     paragraphs: Vec<Vec<TextRun>>,
     relation_id: Option<String>,
+    is_auto_shape: bool,
+    preset: Option<String>,
+    fill: Option<[u8; 3]>,
+    outline_width: Option<i64>,
+    outline_color: Option<[u8; 3]>,
 }
 
 impl ShapeBuilder {
@@ -178,6 +192,12 @@ fn read_archive<R: Read + Seek>(archive: &mut ZipArchive<R>) -> Result<Presentat
             .map(|shape| SlideShape {
                 bounds: shape.bounds(),
                 paragraphs: shape.paragraphs,
+                preset: shape.preset,
+                fill: shape.fill,
+                outline: shape.outline_color.map(|color| ShapeOutline {
+                    width: shape.outline_width.unwrap_or(12_700),
+                    color,
+                }),
                 media_path: shape.relation_id.and_then(|id| {
                     relations
                         .iter()
@@ -298,11 +318,47 @@ fn parse_slide(
     let mut style = TextStyle::default();
     let mut in_rpr = false;
     let mut in_text = false;
+    let mut in_shape_properties = false;
+    let mut in_solid_fill = false;
+    let mut in_outline = false;
     loop {
         match reader.read_event() {
             Ok(Event::Start(element)) => match local_name(element.name().as_ref()) {
                 b"grpSp" => groups.push(GroupTransform::default()),
-                b"sp" | b"pic" | b"graphicFrame" => shape = Some(ShapeBuilder::default()),
+                b"sp" | b"pic" | b"graphicFrame" => {
+                    shape = Some(ShapeBuilder {
+                        is_auto_shape: local_name(element.name().as_ref()) == b"sp",
+                        ..Default::default()
+                    })
+                }
+                b"spPr" if shape.as_ref().is_some_and(|shape| shape.is_auto_shape) => {
+                    in_shape_properties = true;
+                }
+                b"prstGeom" if in_shape_properties => {
+                    if let Some(shape) = shape.as_mut() {
+                        shape.preset = attribute(&element, b"prst")?;
+                    }
+                }
+                b"ln" if in_shape_properties => {
+                    in_outline = true;
+                    if let Some(shape) = shape.as_mut() {
+                        shape.outline_width =
+                            attribute(&element, b"w")?.and_then(|width| width.parse().ok());
+                    }
+                }
+                b"solidFill" if in_shape_properties => in_solid_fill = true,
+                b"srgbClr" | b"schemeClr" if in_shape_properties && in_solid_fill => {
+                    apply_shape_color(&element, shape.as_mut(), in_outline)?;
+                }
+                b"noFill" if in_shape_properties => {
+                    if let Some(shape) = shape.as_mut() {
+                        if in_outline {
+                            shape.outline_color = None
+                        } else {
+                            shape.fill = None
+                        }
+                    }
+                }
                 b"xfrm" if shape.is_some() => in_shape_transform = true,
                 b"xfrm" if !groups.is_empty() => in_group_transform = true,
                 b"off" | b"ext" if in_shape_transform => {
@@ -345,6 +401,29 @@ fn parse_slide(
                 _ => {}
             },
             Ok(Event::Empty(element)) => match local_name(element.name().as_ref()) {
+                b"prstGeom" if in_shape_properties => {
+                    if let Some(shape) = shape.as_mut() {
+                        shape.preset = attribute(&element, b"prst")?;
+                    }
+                }
+                b"ln" if in_shape_properties => {
+                    if let Some(shape) = shape.as_mut() {
+                        shape.outline_width =
+                            attribute(&element, b"w")?.and_then(|width| width.parse().ok());
+                    }
+                }
+                b"srgbClr" | b"schemeClr" if in_shape_properties && in_solid_fill => {
+                    apply_shape_color(&element, shape.as_mut(), in_outline)?;
+                }
+                b"noFill" if in_shape_properties => {
+                    if let Some(shape) = shape.as_mut() {
+                        if in_outline {
+                            shape.outline_color = None
+                        } else {
+                            shape.fill = None
+                        }
+                    }
+                }
                 b"off" | b"ext" if in_shape_transform => {
                     apply_shape_position(&element, shape.as_mut())?
                 }
@@ -398,6 +477,9 @@ fn parse_slide(
                 }
             }
             Ok(Event::End(element)) => match local_name(element.name().as_ref()) {
+                b"solidFill" => in_solid_fill = false,
+                b"ln" => in_outline = false,
+                b"spPr" => in_shape_properties = false,
                 b"xfrm" => {
                     in_shape_transform = false;
                     in_group_transform = false;
@@ -417,7 +499,10 @@ fn parse_slide(
                             shape.cx = Some(bounds.cx);
                             shape.cy = Some(bounds.cy);
                         }
-                        if !shape.paragraphs.is_empty() || shape.relation_id.is_some() {
+                        if !shape.paragraphs.is_empty()
+                            || shape.relation_id.is_some()
+                            || shape.preset.is_some()
+                        {
                             shapes.push(shape);
                         }
                     }
@@ -456,6 +541,26 @@ fn parse_slide(
         }
     }
     Ok((paragraphs, styled_paragraphs, relation_ids, shapes))
+}
+
+fn apply_shape_color(
+    element: &BytesStart<'_>,
+    shape: Option<&mut ShapeBuilder>,
+    in_outline: bool,
+) -> Result<(), String> {
+    let Some(shape) = shape else { return Ok(()) };
+    let value = attribute(element, b"val")?;
+    let color = if local_name(element.name().as_ref()) == b"srgbClr" {
+        value.as_deref().and_then(rgb)
+    } else {
+        value.as_deref().and_then(scheme_color)
+    };
+    if in_outline {
+        shape.outline_color = color
+    } else {
+        shape.fill = color
+    }
+    Ok(())
 }
 
 fn resolve_alternate_content(xml: &str) -> Result<String, String> {
@@ -548,6 +653,12 @@ fn has_renderable_shape(xml: &str) -> Result<bool, String> {
         match reader.read_event() {
             Ok(Event::Start(element)) => {
                 let name = local_name(element.name().as_ref()).to_vec();
+                if name == b"prstGeom"
+                    && stack.iter().any(|part: &Vec<u8>| part == b"sp")
+                    && attribute(&element, b"prst")?.is_some()
+                {
+                    return Ok(true);
+                }
                 if name == b"blip"
                     && stack.iter().any(|part: &Vec<u8>| part == b"pic")
                     && attribute(&element, b"embed")?.is_some()
@@ -558,6 +669,12 @@ fn has_renderable_shape(xml: &str) -> Result<bool, String> {
             }
             Ok(Event::Empty(element)) => {
                 let name = local_name(element.name().as_ref()).to_vec();
+                if name == b"prstGeom"
+                    && stack.iter().any(|part| part == b"sp")
+                    && attribute(&element, b"prst")?.is_some()
+                {
+                    return Ok(true);
+                }
                 if name == b"blip"
                     && stack.iter().any(|part| part == b"pic")
                     && attribute(&element, b"embed")?.is_some()
@@ -762,6 +879,26 @@ mod tests {
             })
         );
         assert_eq!(shapes[1].relation_id.as_deref(), Some("rId1"));
+    }
+
+    #[test]
+    fn parses_preset_shapes_fill_outline_and_text_order() {
+        let xml = r#"<p:sld><p:spTree>
+            <p:sp><p:spPr><a:xfrm><a:off x="100" y="200"/><a:ext cx="300" cy="400"/></a:xfrm>
+                <a:prstGeom prst="roundRect"/><a:solidFill><a:srgbClr val="AABBCC"/></a:solidFill>
+                <a:ln w="25400"><a:solidFill><a:schemeClr val="accent2"/></a:solidFill></a:ln>
+            </p:spPr><p:txBody><a:p><a:r><a:t>Inside</a:t></a:r></a:p></p:txBody></p:sp>
+            <p:sp><p:spPr><a:prstGeom prst="ellipse"/><a:solidFill><a:schemeClr val="accent1"/></a:solidFill></p:spPr></p:sp>
+        </p:spTree></p:sld>"#;
+        let (paragraphs, _, _, shapes) = parse_slide(xml).unwrap();
+        assert_eq!(paragraphs, ["Inside"]);
+        assert_eq!(shapes.len(), 2);
+        assert_eq!(shapes[0].preset.as_deref(), Some("roundRect"));
+        assert_eq!(shapes[0].fill, Some([170, 187, 204]));
+        assert_eq!(shapes[0].outline_width, Some(25_400));
+        assert_eq!(shapes[0].outline_color, Some([237, 125, 49]));
+        assert_eq!(shapes[1].preset.as_deref(), Some("ellipse"));
+        assert_eq!(shapes[1].fill, Some([68, 114, 196]));
     }
 
     #[test]

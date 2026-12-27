@@ -1,6 +1,7 @@
 use crate::core::style::{rgb, TextAlign, TextRun, TextStyle};
 use quick_xml::events::{BytesStart, Event};
 use quick_xml::Reader;
+use std::collections::HashMap;
 use std::fs::File;
 use std::io::Read;
 use std::path::Path;
@@ -42,12 +43,256 @@ pub fn read(path: &Path) -> Result<TextDocument, String> {
         .map_err(|error| format!("DOCX has no document body: {error}"))?
         .read_to_string(&mut xml)
         .map_err(|error| error.to_string())?;
-    let styled_blocks = parse_styled_blocks(&xml)?;
+    let styles = read_optional_xml(&mut archive, "word/styles.xml")?
+        .map(|xml| parse_styles(&xml))
+        .transpose()?
+        .unwrap_or_default();
+    let numbering = read_optional_xml(&mut archive, "word/numbering.xml")?
+        .map(|xml| parse_numbering(&xml))
+        .transpose()?
+        .unwrap_or_default();
+    let styled_blocks = parse_styled_blocks_with(&xml, &styles, &numbering)?;
     let blocks = styled_blocks.iter().map(plain_block).collect();
     Ok(TextDocument {
         blocks,
         styled_blocks,
     })
+}
+
+fn read_optional_xml<R: Read + std::io::Seek>(
+    archive: &mut ZipArchive<R>,
+    name: &str,
+) -> Result<Option<String>, String> {
+    match archive.by_name(name) {
+        Ok(mut file) => {
+            let mut xml = String::new();
+            file.read_to_string(&mut xml)
+                .map_err(|error| error.to_string())?;
+            Ok(Some(xml))
+        }
+        Err(zip::result::ZipError::FileNotFound) => Ok(None),
+        Err(error) => Err(error.to_string()),
+    }
+}
+
+fn alignment(value: &str) -> TextAlign {
+    match value {
+        "center" => TextAlign::Center,
+        "right" | "end" => TextAlign::Right,
+        "both" | "distribute" => TextAlign::Justify,
+        _ => TextAlign::Left,
+    }
+}
+
+#[derive(Default)]
+struct ParagraphStyle {
+    based_on: Option<String>,
+    align: Option<TextAlign>,
+}
+
+#[derive(Default)]
+struct Styles {
+    paragraphs: HashMap<String, ParagraphStyle>,
+    default_id: Option<String>,
+}
+
+impl Styles {
+    fn alignment(&self, id: Option<&str>) -> TextAlign {
+        let mut current = id.or(self.default_id.as_deref());
+        for _ in 0..32 {
+            let Some(style) = current.and_then(|id| self.paragraphs.get(id)) else {
+                break;
+            };
+            if let Some(align) = style.align {
+                return align;
+            }
+            current = style.based_on.as_deref();
+        }
+        TextAlign::Left
+    }
+}
+
+fn parse_styles(xml: &str) -> Result<Styles, String> {
+    let mut reader = Reader::from_str(xml);
+    let mut styles = Styles::default();
+    let mut current: Option<(String, ParagraphStyle)> = None;
+    let mut in_ppr = false;
+    loop {
+        match reader.read_event() {
+            Ok(Event::Start(element)) | Ok(Event::Empty(element)) => {
+                match local_name(element.name().as_ref()) {
+                    b"style" if attribute(&element, b"type")?.as_deref() == Some("paragraph") => {
+                        if let Some(id) = attribute(&element, b"styleId")? {
+                            if attribute(&element, b"default")?.as_deref() == Some("1") {
+                                styles.default_id = Some(id.clone());
+                            }
+                            current = Some((id, ParagraphStyle::default()));
+                        }
+                    }
+                    b"pPr" if current.is_some() => in_ppr = true,
+                    b"basedOn" if current.is_some() => {
+                        current.as_mut().unwrap().1.based_on = attribute(&element, b"val")?;
+                    }
+                    b"jc" if in_ppr => {
+                        current.as_mut().unwrap().1.align =
+                            attribute(&element, b"val")?.as_deref().map(alignment);
+                    }
+                    _ => {}
+                }
+            }
+            Ok(Event::End(element)) => match local_name(element.name().as_ref()) {
+                b"pPr" => in_ppr = false,
+                b"style" => {
+                    if let Some((id, style)) = current.take() {
+                        styles.paragraphs.insert(id, style);
+                    }
+                }
+                _ => {}
+            },
+            Ok(Event::Eof) => break,
+            Err(error) => return Err(format!("Could not parse DOCX styles: {error}")),
+            _ => {}
+        }
+    }
+    Ok(styles)
+}
+
+#[derive(Default, Clone)]
+struct NumberLevel {
+    start: usize,
+    format: String,
+    text: String,
+}
+
+#[derive(Default)]
+struct Numbering {
+    abstract_levels: HashMap<(String, usize), NumberLevel>,
+    numbers: HashMap<String, String>,
+}
+
+fn parse_numbering(xml: &str) -> Result<Numbering, String> {
+    let mut reader = Reader::from_str(xml);
+    let mut numbering = Numbering::default();
+    let mut abstract_id = None;
+    let mut number_id = None;
+    let mut level: Option<(usize, NumberLevel)> = None;
+    loop {
+        match reader.read_event() {
+            Ok(Event::Start(element)) | Ok(Event::Empty(element)) => {
+                match local_name(element.name().as_ref()) {
+                    b"abstractNum" => abstract_id = attribute(&element, b"abstractNumId")?,
+                    b"num" => number_id = attribute(&element, b"numId")?,
+                    b"abstractNumId" if number_id.is_some() => {
+                        if let Some(id) = attribute(&element, b"val")? {
+                            numbering.numbers.insert(number_id.clone().unwrap(), id);
+                        }
+                    }
+                    b"lvl" if abstract_id.is_some() => {
+                        level = attribute(&element, b"ilvl")?
+                            .and_then(|value| value.parse().ok())
+                            .map(|index| {
+                                (
+                                    index,
+                                    NumberLevel {
+                                        start: 1,
+                                        ..Default::default()
+                                    },
+                                )
+                            });
+                    }
+                    b"start" if level.is_some() => {
+                        if let Some(start) =
+                            attribute(&element, b"val")?.and_then(|value| value.parse().ok())
+                        {
+                            level.as_mut().unwrap().1.start = start;
+                        }
+                    }
+                    b"numFmt" if level.is_some() => {
+                        level.as_mut().unwrap().1.format =
+                            attribute(&element, b"val")?.unwrap_or_default();
+                    }
+                    b"lvlText" if level.is_some() => {
+                        level.as_mut().unwrap().1.text =
+                            attribute(&element, b"val")?.unwrap_or_default();
+                    }
+                    _ => {}
+                }
+            }
+            Ok(Event::End(element)) => match local_name(element.name().as_ref()) {
+                b"lvl" => {
+                    if let (Some(id), Some((index, level))) = (&abstract_id, level.take()) {
+                        numbering.abstract_levels.insert((id.clone(), index), level);
+                    }
+                }
+                b"abstractNum" => abstract_id = None,
+                b"num" => number_id = None,
+                _ => {}
+            },
+            Ok(Event::Eof) => break,
+            Err(error) => return Err(format!("Could not parse DOCX numbering: {error}")),
+            _ => {}
+        }
+    }
+    Ok(numbering)
+}
+
+fn list_prefix(
+    numbering: &Numbering,
+    counters: &mut HashMap<(String, usize), usize>,
+    num_id: &str,
+    level: usize,
+) -> Option<String> {
+    let abstract_id = numbering.numbers.get(num_id)?;
+    let definition = numbering
+        .abstract_levels
+        .get(&(abstract_id.clone(), level))?;
+    counters.retain(|(id, index), _| id != num_id || *index <= level);
+    let value = counters
+        .entry((num_id.to_owned(), level))
+        .or_insert(definition.start.saturating_sub(1));
+    *value += 1;
+    let current_value = *value;
+    let mut prefix = definition.text.clone();
+    for index in 0..=level {
+        let token = format!("%{}", index + 1);
+        if let Some(value) = counters.get(&(num_id.to_owned(), index)) {
+            let format = numbering
+                .abstract_levels
+                .get(&(abstract_id.clone(), index))
+                .map(|level| level.format.as_str())
+                .unwrap_or("decimal");
+            prefix = prefix.replace(&token, &number_text(*value, format));
+        }
+    }
+    if definition.format == "bullet"
+        && prefix
+            .chars()
+            .any(|character| (0xe000..=0xf8ff).contains(&(character as u32)))
+    {
+        prefix = "•".into();
+    }
+    if prefix.is_empty() {
+        prefix = if definition.format == "bullet" {
+            "•".into()
+        } else {
+            format!("{}.", current_value)
+        };
+    }
+    Some(prefix)
+}
+
+fn number_text(value: usize, format: &str) -> String {
+    match format {
+        "lowerLetter" | "upperLetter" => {
+            let letter = ((value.saturating_sub(1) % 26) as u8 + b'a') as char;
+            if format == "upperLetter" {
+                letter.to_ascii_uppercase().to_string()
+            } else {
+                letter.to_string()
+            }
+        }
+        _ => value.to_string(),
+    }
 }
 
 fn local_name(name: &[u8]) -> &[u8] {
@@ -84,6 +329,10 @@ struct ParagraphBuilder {
     heading: Option<u8>,
     align: TextAlign,
     list: bool,
+    style_id: Option<String>,
+    explicit_align: Option<TextAlign>,
+    num_id: Option<String>,
+    level: usize,
 }
 
 impl ParagraphBuilder {
@@ -140,7 +389,16 @@ impl ParagraphBuilder {
     }
 }
 
+#[cfg(test)]
 fn parse_styled_blocks(xml: &str) -> Result<Vec<StyledBlock>, String> {
+    parse_styled_blocks_with(xml, &Styles::default(), &Numbering::default())
+}
+
+fn parse_styled_blocks_with(
+    xml: &str,
+    styles: &Styles,
+    numbering: &Numbering,
+) -> Result<Vec<StyledBlock>, String> {
     let mut reader = Reader::from_str(xml);
     let mut blocks = Vec::new();
     let mut paragraph: Option<ParagraphBuilder> = None;
@@ -153,6 +411,7 @@ fn parse_styled_blocks(xml: &str) -> Result<Vec<StyledBlock>, String> {
     let mut in_rpr = false;
     let mut in_ppr = false;
     let mut in_text = false;
+    let mut counters = HashMap::new();
     loop {
         match reader.read_event() {
             Ok(Event::Start(element)) => {
@@ -166,7 +425,12 @@ fn parse_styled_blocks(xml: &str) -> Result<Vec<StyledBlock>, String> {
                     }
                     b"tr" if table_depth == 1 => row = Some(Vec::new()),
                     b"tc" if table_depth == 1 => cell = Some(Vec::new()),
-                    b"p" => paragraph = Some(ParagraphBuilder::default()),
+                    b"p" => {
+                        paragraph = Some(ParagraphBuilder {
+                            align: styles.alignment(None),
+                            ..Default::default()
+                        })
+                    }
                     b"pPr" => in_ppr = true,
                     b"r" => run_style = TextStyle::default(),
                     b"rPr" => in_rpr = true,
@@ -187,7 +451,14 @@ fn parse_styled_blocks(xml: &str) -> Result<Vec<StyledBlock>, String> {
                             push_page_break(&mut paragraph, &mut blocks);
                         }
                     }
-                    _ => apply_property(&element, in_rpr, in_ppr, &mut paragraph, &mut run_style)?,
+                    _ => apply_property(
+                        &element,
+                        in_rpr,
+                        in_ppr,
+                        &mut paragraph,
+                        &mut run_style,
+                        styles,
+                    )?,
                 }
             }
             Ok(Event::Empty(element)) => {
@@ -209,7 +480,14 @@ fn parse_styled_blocks(xml: &str) -> Result<Vec<StyledBlock>, String> {
                             push_page_break(&mut paragraph, &mut blocks);
                         }
                     }
-                    _ => apply_property(&element, in_rpr, in_ppr, &mut paragraph, &mut run_style)?,
+                    _ => apply_property(
+                        &element,
+                        in_rpr,
+                        in_ppr,
+                        &mut paragraph,
+                        &mut run_style,
+                        styles,
+                    )?,
                 }
             }
             Ok(Event::Text(text)) if in_text => {
@@ -225,6 +503,25 @@ fn parse_styled_blocks(xml: &str) -> Result<Vec<StyledBlock>, String> {
                 b"rPr" => in_rpr = false,
                 b"pPr" => in_ppr = false,
                 b"p" => {
+                    if let Some(builder) = paragraph.as_mut() {
+                        if let Some(id) = builder.num_id.as_deref() {
+                            if let Some(prefix) =
+                                list_prefix(numbering, &mut counters, id, builder.level)
+                            {
+                                let text: String =
+                                    builder.runs.iter().map(|run| run.text.as_str()).collect();
+                                if !has_list_prefix(text.trim_start()) {
+                                    builder.runs.insert(
+                                        0,
+                                        TextRun {
+                                            text: format!("{prefix} "),
+                                            style: TextStyle::default(),
+                                        },
+                                    );
+                                }
+                            }
+                        }
+                    }
                     if let Some((heading, list, styled)) =
                         paragraph.take().and_then(ParagraphBuilder::finish)
                     {
@@ -280,6 +577,17 @@ fn parse_styled_blocks(xml: &str) -> Result<Vec<StyledBlock>, String> {
     Ok(blocks)
 }
 
+fn has_list_prefix(text: &str) -> bool {
+    if ['•', '◦', '▪', '-', '*']
+        .iter()
+        .any(|marker| text.starts_with(*marker))
+    {
+        return true;
+    }
+    let digits = text.bytes().take_while(u8::is_ascii_digit).count();
+    digits > 0 && matches!(text.as_bytes().get(digits), Some(b'.' | b')'))
+}
+
 fn styled_block(heading: Option<u8>, list: bool, paragraph: StyledParagraph) -> StyledBlock {
     match heading {
         Some(level) => StyledBlock::Heading { level, paragraph },
@@ -294,6 +602,10 @@ fn push_page_break(paragraph: &mut Option<ParagraphBuilder>, blocks: &mut Vec<St
             heading: builder.heading,
             align: builder.align,
             list: builder.list,
+            style_id: builder.style_id.clone(),
+            explicit_align: builder.explicit_align,
+            num_id: builder.num_id.clone(),
+            level: builder.level,
             ..Default::default()
         };
         if let Some((heading, list, styled)) = std::mem::replace(builder, next).finish() {
@@ -315,6 +627,7 @@ fn apply_property(
     in_ppr: bool,
     paragraph: &mut Option<ParagraphBuilder>,
     style: &mut TextStyle,
+    styles: &Styles,
 ) -> Result<(), String> {
     let name = element.name();
     let name = local_name(name.as_ref());
@@ -322,8 +635,11 @@ fn apply_property(
         if let Some(paragraph) = paragraph.as_mut() {
             match name {
                 b"pStyle" => {
-                    paragraph.heading =
-                        attribute(element, b"val")?.and_then(|value| heading_level(&value))
+                    paragraph.style_id = attribute(element, b"val")?;
+                    paragraph.heading = paragraph.style_id.as_deref().and_then(heading_level);
+                    if paragraph.explicit_align.is_none() {
+                        paragraph.align = styles.alignment(paragraph.style_id.as_deref());
+                    }
                 }
                 b"outlineLvl" => {
                     paragraph.heading = attribute(element, b"val")?
@@ -331,14 +647,17 @@ fn apply_property(
                         .and_then(|value| value.checked_add(1))
                 }
                 b"jc" => {
-                    paragraph.align = match attribute(element, b"val")?.as_deref() {
-                        Some("center") => TextAlign::Center,
-                        Some("right") | Some("end") => TextAlign::Right,
-                        Some("both") | Some("distribute") => TextAlign::Justify,
-                        _ => TextAlign::Left,
-                    }
+                    paragraph.explicit_align =
+                        attribute(element, b"val")?.as_deref().map(alignment);
+                    paragraph.align = paragraph.explicit_align.unwrap_or(TextAlign::Left);
                 }
                 b"numPr" => paragraph.list = true,
+                b"numId" => paragraph.num_id = attribute(element, b"val")?,
+                b"ilvl" => {
+                    paragraph.level = attribute(element, b"val")?
+                        .and_then(|value| value.parse().ok())
+                        .unwrap_or(0)
+                }
                 _ => {}
             }
         }
@@ -469,6 +788,56 @@ mod tests {
         assert_eq!(paragraph.align, TextAlign::Left);
         assert_eq!(paragraph.runs[0].text, "Item");
         assert!(paragraph.runs[0].style.italic);
+    }
+
+    #[test]
+    fn inherits_style_alignment_and_keeps_direct_alignment() {
+        let styles = parse_styles(r#"<w:styles>
+            <w:style w:type="paragraph" w:styleId="Base"><w:pPr><w:jc w:val="right"/></w:pPr></w:style>
+            <w:style w:type="paragraph" w:styleId="Heading2"><w:basedOn w:val="Base"/></w:style>
+        </w:styles>"#).unwrap();
+        let xml = r#"<w:document><w:body>
+            <w:p><w:pPr><w:pStyle w:val="Heading2"/></w:pPr><w:r><w:t>Inherited</w:t></w:r></w:p>
+            <w:p><w:pPr><w:pStyle w:val="Heading2"/><w:jc w:val="center"/></w:pPr><w:r><w:t>Direct</w:t></w:r></w:p>
+            <w:p><w:r><w:t>Default</w:t></w:r></w:p>
+        </w:body></w:document>"#;
+        let blocks = parse_styled_blocks_with(xml, &styles, &Numbering::default()).unwrap();
+        assert!(
+            matches!(&blocks[0], StyledBlock::Heading { paragraph, .. } if paragraph.align == TextAlign::Right)
+        );
+        assert!(
+            matches!(&blocks[1], StyledBlock::Heading { paragraph, .. } if paragraph.align == TextAlign::Center)
+        );
+        assert!(
+            matches!(&blocks[2], StyledBlock::Paragraph(paragraph) if paragraph.align == TextAlign::Left)
+        );
+    }
+
+    #[test]
+    fn renders_numbered_and_bullet_list_prefixes_without_duplicates() {
+        let numbering = parse_numbering(r#"<w:numbering>
+            <w:abstractNum w:abstractNumId="4">
+                <w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/></w:lvl>
+                <w:lvl w:ilvl="1"><w:start w:val="1"/><w:numFmt w:val="bullet"/><w:lvlText w:val="&#xF0B7;"/></w:lvl>
+            </w:abstractNum>
+            <w:num w:numId="7"><w:abstractNumId w:val="4"/></w:num>
+        </w:numbering>"#).unwrap();
+        let xml = r#"<w:document><w:body>
+            <w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="7"/></w:numPr></w:pPr><w:r><w:t>First</w:t></w:r></w:p>
+            <w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="7"/></w:numPr></w:pPr><w:r><w:t>2. Already numbered</w:t></w:r></w:p>
+            <w:p><w:pPr><w:numPr><w:ilvl w:val="1"/><w:numId w:val="7"/></w:numPr></w:pPr><w:r><w:t>Bullet</w:t></w:r></w:p>
+        </w:body></w:document>"#;
+        let blocks = parse_styled_blocks_with(xml, &Styles::default(), &numbering).unwrap();
+        let texts: Vec<_> = blocks
+            .iter()
+            .map(plain_block)
+            .map(|block| match block {
+                Block::Paragraph(text) => text,
+                _ => panic!(),
+            })
+            .collect();
+        assert_eq!(texts, ["1. First", "2. Already numbered", "• Bullet"]);
+        assert!(blocks.iter().all(|block| matches!(block, StyledBlock::List(paragraph) if paragraph.align == TextAlign::Left)));
     }
 
     #[test]

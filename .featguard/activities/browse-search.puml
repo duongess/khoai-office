@@ -11,11 +11,11 @@ else (no)
  if (DOCX?) then (yes)
   :Filter headings paragraphs lists and tables by text;
   :Use explicit page-break markers or estimated page splits;
-  :Render selectable styled runs on separated centered pages with full-width bordered table cells;
+  :Center each page frame while rendering selectable paragraphs and table cell text with their direct or inherited alignment and visible list markers;
  else (PPTX)
   :Count matching slides and select a match if needed;
-  :Choose a slide thumbnail in the sidebar;
-  :Render supported images then clipped styled text on a centered 16:9 canvas;
+  :Choose a spaced 16:9 slide thumbnail with a separate index label in the wider sidebar;
+  :Render supported images, preset shape fill and outline, then clipped styled text on a centered 16:9 canvas;
  endif
 endif
 stop
