@@ -18,6 +18,7 @@ if (Path equals source or target exists?) then (yes)
  stop
 endif
 :Create new target;
+:Use sheet strings with recognized dates formatted as DD/MM/YYYY;
 if (CSV?) then (yes)
  :Write rows without headers;
 else (JSON)

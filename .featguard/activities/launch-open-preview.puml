@@ -25,7 +25,17 @@ endif
 :Parse values, styled runs, and DocumentInfo on a worker thread;
 if (Result has current load identifier?) then (yes)
  if (Parse succeeded?) then (yes)
-  :Show read-only preview with a format-specific layout;
+  if (Spreadsheet?) then (yes)
+   :Show formatted dates in a light grid with subtle borders;
+  else (no)
+   if (DOCX?) then (yes)
+    :Show left-aligned default paragraphs and clean list gutters;
+    :Draw table cells only for table blocks;
+   else (PPTX)
+    :Scale slide and shape coordinates into the 16:9 canvas;
+    :Stack shapes without coordinates at slide width;
+   endif
+  endif
  else (no)
   :Show load error;
  endif

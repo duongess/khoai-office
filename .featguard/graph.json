@@ -4,7 +4,7 @@
     "build-delivery": {
       "id": "build-delivery",
       "name": "Rust build, CI, and Debian release",
-      "description": "Define Rust dependencies, locked builds, Linux CI, Debian packaging with metric-compatible Office fonts, and release publication from the manifest version.",
+      "description": "Define Rust dependencies including date conversion support, locked builds, Linux CI, Debian packaging with metric-compatible Office fonts, and release publication from the manifest version.",
       "files": [
         "Cargo.toml",
         "Cargo.lock",
@@ -21,7 +21,8 @@
         "The release workflow runs on Cargo.toml changes to main or manual dispatch and skips publication if the v<manifest version> tag already exists.",
         "The Debian installer packages target/release/khoai-office under usr/bin, is built on Ubuntu 22.04, and must require no GLIBC version newer than 2.35.",
         "Release validation installs the generated .deb on Debian 12 and invokes khoai-office --help before publishing the installer as a GitHub release asset.",
-        "The Debian package depends on Liberation fonts, Carlito, and Caladea for metric-compatible Office text."
+        "The Debian package depends on Liberation fonts, Carlito, and Caladea for metric-compatible Office text.",
+        "Calamine date conversion and chrono formatting are enabled in the locked dependency set."
       ]
     },
     "cloud-handoff": {
@@ -142,7 +143,7 @@
     "presentation-engine": {
       "id": "presentation-engine",
       "name": "PPTX slide and media reading",
-      "description": "Read PPTX slide text and run styles, slide-linked media, and embedded media bytes for preview and separate asset saving.",
+      "description": "Read PPTX slide dimensions, positioned text and image shapes, run styles, slide-linked media, and embedded media bytes for preview and separate asset saving.",
       "files": [
         "src/core/pptx.rs"
       ],
@@ -154,7 +155,8 @@
         "Slide image relationships are resolved from matching slideN.xml.rels entries; external relationships are excluded.",
         "Embedded files under ppt/media are collected in sorted path order and held as shared Arc byte slices with content-derived preview URIs.",
         "Saving an embedded media file uses create_new and never replaces an existing target.",
-        "Slide paragraphs retain run-level bold, italic, underline, color, point size, and font family alongside plain text used by search."
+        "Slide paragraphs retain run-level bold, italic, underline, color, point size, and font family alongside plain text used by search.",
+        "Slide size comes from ppt/presentation.xml when available; valid shape offsets and extents are retained in EMUs, and absent geometry falls back to an unpositioned shape."
       ]
     },
     "product-reference": {
@@ -194,7 +196,7 @@
     "spreadsheet-engine": {
       "id": "spreadsheet-engine",
       "name": "Spreadsheet reading and export",
-      "description": "Read XLSX, XLS, ODS, and CSV files as named sheets of string cells, retain XLSX cell styles, and export the selected sheet to CSV or JSON.",
+      "description": "Read XLSX, XLS, ODS, and CSV files as named sheets of string cells, format recognized dates, retain XLSX cell styles, and export the selected sheet to CSV or JSON.",
       "files": [
         "src/core/xlsx.rs"
       ],
@@ -206,7 +208,8 @@
         "Each sheet stores all cell values as strings and sets column_count to the maximum row width, or zero for an empty sheet.",
         "CSV export writes rows without headers; JSON export writes a pretty-printed array of row arrays.",
         "An export path must differ from the source path, and export uses create_new so an existing file is never replaced.",
-        "XLSX cell values remain calamine-backed; optional OOXML font, fill, theme, and cell-format data adds sparse per-cell preview styles without changing exported values."
+        "Calamine date and ISO date cells become DD/MM/YYYY strings in the preview and exported rows; plain numeric cells retain their numeric text.",
+        "Optional XLSX OOXML font, fill, theme, and cell-format data adds sparse per-cell preview styles."
       ]
     },
     "text-document-engine": {
@@ -224,13 +227,14 @@
         "Title and Subtitle map to heading level 1; Heading1 through Heading9 and outline levels produce heading blocks.",
         "Nonempty paragraph text is trimmed; tabs and line breaks are preserved as control characters; text inside table cells is grouped into rows and tables.",
         "The reader only extracts structured text and does not write to the source document.",
-        "Run properties retain bold, italic, underline, color, highlight or shading, half-point size, and font family; paragraph alignment and list identity are retained for preview."
+        "Run properties retain bold, italic, underline, color, highlight or shading, half-point size, and font family; paragraph alignment and list identity are retained for preview.",
+        "Paragraphs without an explicit w:jc alignment default to Left."
       ]
     },
     "text-style-core": {
       "id": "text-style-core",
       "name": "Shared text style and Office font mapping",
-      "description": "Represent styled runs and alignments, parse RGB colors, map common Windows Office font names to metric-compatible Linux families, and install available system fonts with Unicode fallback.",
+      "description": "Represent styled runs and alignments, parse RGB colors, map common Windows Office font names to metric-compatible Linux families, and install available system fonts with symbol and math fallbacks.",
       "files": [
         "src/core/style.rs"
       ],
@@ -238,7 +242,8 @@
       "invariants": [
         "TextStyle stores optional foreground and background RGB colors, point size, bold, italic, underline, alignment, and optional font family; TextRun pairs text with a style.",
         "Times New Roman, Arial, Calibri, Cambria, and Courier New resolve to Liberation Serif, Liberation Sans, Carlito, Caladea, and Liberation Mono respectively.",
-        "Missing system font files fall back to Noto Sans or egui Unicode-capable defaults without blocking startup."
+        "Missing system font files fall back to Noto Sans or egui Unicode-capable defaults without blocking startup.",
+        "Available Noto Symbols, Noto Math, and DejaVu Sans fonts are appended to each font family for Unicode glyph fallback."
       ]
     },
     "tools-ui": {
@@ -265,7 +270,7 @@
     "viewer-ui": {
       "id": "viewer-ui",
       "name": "Read-only document viewer",
-      "description": "Render spreadsheet grids, DOCX pages, and PPTX slide canvases with preserved text styles, navigation, search, previews, and asset actions.",
+      "description": "Render light spreadsheet grids, DOCX pages, and positioned PPTX slide canvases with preserved text styles, navigation, search, previews, and asset actions.",
       "files": [
         "src/ui/viewer.rs"
       ],
@@ -282,7 +287,9 @@
         "DOCX search filters complete heading, paragraph, or table blocks by case-insensitive text while keeping labels selectable for copying.",
         "PPTX slides are navigated by index; text search counts matching slides and moves selection to the first match when needed.",
         "Only PNG, JPEG, GIF, WebP, and BMP linked media are previewed as images; all embedded media can be offered for separate saving.",
-        "Spreadsheet previews show sticky lettered columns, row numbers, styled cells, and bottom sheet tabs; DOCX previews use a centered selectable page; PPTX previews use a slide sidebar and 16:9 canvas."
+        "Spreadsheet previews show sticky lettered columns, row numbers, styled cells, and bottom sheet tabs on a light surface with dark default text and subtle grid borders.",
+        "DOCX previews use a centered selectable page; list indentation has no gutter bar, and only table blocks render a table grid.",
+        "PPTX previews use a slide sidebar and a 16:9 canvas; positioned text and image shapes are bounded to scaled slide rectangles, while shapes without geometry stack at slide width."
       ]
     }
   }

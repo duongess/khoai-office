@@ -19,7 +19,8 @@ egui_extras = { version = "0.31", features = ["image", "gif", "webp"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "bmp"] }
 rfd = "0.15"
 open = "5.3"
-calamine = "0.28"
+calamine = { version = "0.28", features = ["dates"] }
+chrono = { version = "0.4", default-features = false, features = ["alloc"] }
 zip = "2.2"
 quick-xml = "0.30"
 csv = "1.3"

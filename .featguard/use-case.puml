@@ -26,6 +26,11 @@ rectangle "khoai-office" {
  usecase "Test, package, and release" as Release
 }
 User --> Open
+note right of Open
+ DOCX paragraphs and lists use clean text layout.
+ PPTX shapes use slide coordinates.
+ Spreadsheet dates and cells use readable light previews.
+end note
 User --> Search
 User --> Info
 User --> Export

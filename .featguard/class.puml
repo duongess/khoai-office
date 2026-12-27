@@ -96,13 +96,24 @@ package "PPTX" {
  class Presentation {
   +slides: Vec<Slide>
   +media: Vec<MediaFile>
+  +slide_size: SlideSize
  }
+ class SlideSize { +cx: i64
+ +cy: i64 }
+ class ShapeBounds { +x: i64
+ +y: i64
+ +cx: i64
+ +cy: i64 }
  class Slide {
   +number: usize
   +paragraphs: Vec<String>
   +styled_paragraphs: Vec<Vec<TextRun>>
   +media_paths: Vec<String>
+  +shapes: Vec<SlideShape>
  }
+ class SlideShape { +bounds: Option<ShapeBounds>
+ +paragraphs: Vec<Vec<TextRun>>
+ +media_path: Option<String> }
  class MediaFile {
   +path: String
   +bytes: Arc<[u8]>
@@ -192,6 +203,10 @@ Slide *-- TextRun
 TextDocument *-- Block
 Presentation *-- Slide
 Presentation *-- MediaFile
+Presentation *-- SlideSize
+Slide *-- SlideShape
+SlideShape o-- ShapeBounds
+SlideShape *-- TextRun
 ViewerUI ..> Document
 ViewerUI ..> ViewerAction
 ToolsUI ..> DocumentInfo

@@ -399,6 +399,7 @@ mod tests {
         let StyledBlock::List(paragraph) = &list[0] else {
             panic!()
         };
+        assert_eq!(paragraph.align, TextAlign::Left);
         assert_eq!(paragraph.runs[0].text, "Item");
         assert!(paragraph.runs[0].style.italic);
     }

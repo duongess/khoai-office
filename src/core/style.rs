@@ -158,6 +158,40 @@ pub fn install_fonts(ctx: &egui::Context) {
             }
         }
     }
+    let unicode_fallbacks = [
+        (
+            "Noto Sans Symbols 2",
+            "/usr/share/fonts/truetype/noto/NotoSansSymbols2-Regular.ttf",
+        ),
+        (
+            "Noto Sans Symbols",
+            "/usr/share/fonts/truetype/noto/NotoSansSymbols-Regular.ttf",
+        ),
+        (
+            "Noto Sans Math",
+            "/usr/share/fonts/truetype/noto/NotoSansMath-Regular.ttf",
+        ),
+        (
+            "DejaVu Sans",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        ),
+    ];
+    let mut loaded_fallbacks = Vec::new();
+    for (name, path) in unicode_fallbacks {
+        if let Ok(bytes) = std::fs::read(path) {
+            fonts
+                .font_data
+                .insert(name.into(), FontData::from_owned(bytes).into());
+            loaded_fallbacks.push(name.into());
+        }
+    }
+    for family in fonts.families.values_mut() {
+        for fallback in &loaded_fallbacks {
+            if !family.contains(fallback) {
+                family.push(fallback.clone());
+            }
+        }
+    }
     ctx.set_fonts(fonts);
 }
 

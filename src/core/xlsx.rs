@@ -1,5 +1,5 @@
 use crate::core::style::{rgb, TextStyle};
-use calamine::{open_workbook_auto, Reader};
+use calamine::{open_workbook_auto, Data, DataType, Reader};
 use quick_xml::events::{BytesStart, Event};
 use quick_xml::Reader as XmlReader;
 use serde::Serialize;
@@ -62,7 +62,7 @@ pub fn read(path: &Path) -> Result<Spreadsheet, String> {
         let origin = range.start().unwrap_or((0, 0));
         let rows: Vec<Vec<String>> = range
             .rows()
-            .map(|row| row.iter().map(ToString::to_string).collect())
+            .map(|row| row.iter().map(display_cell).collect())
             .collect();
         let column_count = rows.iter().map(Vec::len).max().unwrap_or(0);
         sheets.push(Sheet {
@@ -81,6 +81,20 @@ pub fn read(path: &Path) -> Result<Spreadsheet, String> {
         }
     }
     Ok(Spreadsheet { sheets })
+}
+
+fn display_cell(cell: &Data) -> String {
+    match cell {
+        Data::DateTime(value) if value.is_datetime() => cell
+            .as_date()
+            .map(|date| date.format("%d/%m/%Y").to_string())
+            .unwrap_or_else(|| cell.to_string()),
+        Data::DateTimeIso(_) => cell
+            .as_date()
+            .map(|date| date.format("%d/%m/%Y").to_string())
+            .unwrap_or_else(|| cell.to_string()),
+        _ => cell.to_string(),
+    }
 }
 
 fn read_csv(path: &Path) -> Result<Spreadsheet, String> {
@@ -441,10 +455,26 @@ pub fn export_sheet(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use calamine::{ExcelDateTime, ExcelDateTimeType};
     use std::io::Write;
     use std::time::{SystemTime, UNIX_EPOCH};
     use zip::write::SimpleFileOptions;
     use zip::ZipWriter;
+
+    #[test]
+    fn formats_date_cells_but_keeps_plain_numbers() {
+        let serial = Data::DateTime(ExcelDateTime::new(
+            38_581.0,
+            ExcelDateTimeType::DateTime,
+            false,
+        ));
+        assert_eq!(display_cell(&serial), "17/08/2005");
+        assert_eq!(
+            display_cell(&Data::DateTimeIso("2005-08-17T12:00:00".into())),
+            "17/08/2005"
+        );
+        assert_eq!(display_cell(&Data::Int(38_581)), "38581");
+    }
 
     #[test]
     fn parses_xlsx_font_fill_theme_and_cell_coordinates() {

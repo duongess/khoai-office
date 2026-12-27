@@ -12,6 +12,36 @@ use zip::ZipArchive;
 pub struct Presentation {
     pub slides: Vec<Slide>,
     pub media: Vec<MediaFile>,
+    pub slide_size: SlideSize,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SlideSize {
+    pub cx: i64,
+    pub cy: i64,
+}
+
+impl Default for SlideSize {
+    fn default() -> Self {
+        Self {
+            cx: 12_192_000,
+            cy: 6_858_000,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ShapeBounds {
+    pub x: i64,
+    pub y: i64,
+    pub cx: i64,
+    pub cy: i64,
+}
+
+pub struct SlideShape {
+    pub bounds: Option<ShapeBounds>,
+    pub paragraphs: Vec<Vec<TextRun>>,
+    pub media_path: Option<String>,
 }
 
 pub struct Slide {
@@ -19,6 +49,24 @@ pub struct Slide {
     pub paragraphs: Vec<String>,
     pub styled_paragraphs: Vec<Vec<TextRun>>,
     pub media_paths: Vec<String>,
+    pub shapes: Vec<SlideShape>,
+}
+
+#[derive(Default)]
+struct ShapeBuilder {
+    x: Option<i64>,
+    y: Option<i64>,
+    cx: Option<i64>,
+    cy: Option<i64>,
+    paragraphs: Vec<Vec<TextRun>>,
+    relation_id: Option<String>,
+}
+
+impl ShapeBuilder {
+    fn bounds(&self) -> Option<ShapeBounds> {
+        let (x, y, cx, cy) = (self.x?, self.y?, self.cx?, self.cy?);
+        (cx > 0 && cy > 0).then_some(ShapeBounds { x, y, cx, cy })
+    }
 }
 
 #[derive(Clone)]
@@ -46,6 +94,16 @@ pub fn read(path: &Path) -> Result<Presentation, String> {
 }
 
 fn read_archive<R: Read + Seek>(archive: &mut ZipArchive<R>) -> Result<Presentation, String> {
+    let slide_size = match archive.by_name("ppt/presentation.xml") {
+        Ok(mut file) => {
+            let mut xml = String::new();
+            file.read_to_string(&mut xml)
+                .map_err(|error| error.to_string())?;
+            parse_slide_size(&xml)?.unwrap_or_default()
+        }
+        Err(zip::result::ZipError::FileNotFound) => SlideSize::default(),
+        Err(error) => return Err(error.to_string()),
+    };
     let mut slide_files: Vec<_> = archive
         .file_names()
         .filter_map(|name| {
@@ -62,9 +120,9 @@ fn read_archive<R: Read + Seek>(archive: &mut ZipArchive<R>) -> Result<Presentat
     let mut slides = Vec::with_capacity(slide_files.len());
     for (number, name) in slide_files {
         let xml = read_xml(archive, &name)?;
-        let (paragraphs, styled_paragraphs, relation_ids) = parse_slide(&xml)?;
+        let (paragraphs, styled_paragraphs, relation_ids, parsed_shapes) = parse_slide(&xml)?;
         let relations_name = format!("ppt/slides/_rels/slide{number}.xml.rels");
-        let media_paths = match archive.by_name(&relations_name) {
+        let relations = match archive.by_name(&relations_name) {
             Ok(mut file) => {
                 let mut xml = String::new();
                 file.read_to_string(&mut xml)
@@ -74,11 +132,31 @@ fn read_archive<R: Read + Seek>(archive: &mut ZipArchive<R>) -> Result<Presentat
             Err(zip::result::ZipError::FileNotFound) => Vec::new(),
             Err(error) => return Err(error.to_string()),
         };
+        let mut media_paths = Vec::new();
+        for (_, path) in &relations {
+            if !media_paths.contains(path) {
+                media_paths.push(path.clone());
+            }
+        }
+        let shapes = parsed_shapes
+            .into_iter()
+            .map(|shape| SlideShape {
+                bounds: shape.bounds(),
+                paragraphs: shape.paragraphs,
+                media_path: shape.relation_id.and_then(|id| {
+                    relations
+                        .iter()
+                        .find(|(relation_id, _)| *relation_id == id)
+                        .map(|(_, path)| path.clone())
+                }),
+            })
+            .collect();
         slides.push(Slide {
             number,
             paragraphs,
             styled_paragraphs,
             media_paths,
+            shapes,
         });
     }
 
@@ -105,7 +183,32 @@ fn read_archive<R: Read + Seek>(archive: &mut ZipArchive<R>) -> Result<Presentat
             preview_uri: format!("bytes://pptx/{:x}", hasher.finish()),
         });
     }
-    Ok(Presentation { slides, media })
+    Ok(Presentation {
+        slides,
+        media,
+        slide_size,
+    })
+}
+
+fn parse_slide_size(xml: &str) -> Result<Option<SlideSize>, String> {
+    let mut reader = Reader::from_str(xml);
+    loop {
+        match reader.read_event() {
+            Ok(Event::Start(element)) | Ok(Event::Empty(element))
+                if local_name(element.name().as_ref()) == b"sldSz" =>
+            {
+                let cx = attribute(&element, b"cx")?.and_then(|value| value.parse::<i64>().ok());
+                let cy = attribute(&element, b"cy")?.and_then(|value| value.parse::<i64>().ok());
+                return Ok(match (cx, cy) {
+                    (Some(cx), Some(cy)) if cx > 0 && cy > 0 => Some(SlideSize { cx, cy }),
+                    _ => None,
+                });
+            }
+            Ok(Event::Eof) => return Ok(None),
+            Err(error) => return Err(format!("Could not parse presentation XML: {error}")),
+            _ => {}
+        }
+    }
 }
 
 fn read_xml<R: Read + Seek>(archive: &mut ZipArchive<R>, name: &str) -> Result<String, String> {
@@ -135,18 +238,34 @@ fn attribute(element: &BytesStart<'_>, key: &[u8]) -> Result<Option<String>, Str
     Ok(None)
 }
 
-fn parse_slide(xml: &str) -> Result<(Vec<String>, Vec<Vec<TextRun>>, Vec<String>), String> {
+fn parse_slide(
+    xml: &str,
+) -> Result<
+    (
+        Vec<String>,
+        Vec<Vec<TextRun>>,
+        Vec<String>,
+        Vec<ShapeBuilder>,
+    ),
+    String,
+> {
     let mut reader = Reader::from_str(xml);
     let mut paragraphs = Vec::new();
     let mut styled_paragraphs = Vec::new();
     let mut paragraph: Option<Vec<TextRun>> = None;
     let mut relation_ids = Vec::new();
+    let mut shapes = Vec::new();
+    let mut shape: Option<ShapeBuilder> = None;
+    let mut in_transform = false;
     let mut style = TextStyle::default();
     let mut in_rpr = false;
     let mut in_text = false;
     loop {
         match reader.read_event() {
             Ok(Event::Start(element)) => match local_name(element.name().as_ref()) {
+                b"sp" | b"pic" | b"graphicFrame" => shape = Some(ShapeBuilder::default()),
+                b"xfrm" if shape.is_some() => in_transform = true,
+                b"off" | b"ext" if in_transform => apply_shape_position(&element, shape.as_mut())?,
                 b"p" => paragraph = Some(Vec::new()),
                 b"r" => style = TextStyle::default(),
                 b"rPr" => {
@@ -159,7 +278,15 @@ fn parse_slide(xml: &str) -> Result<(Vec<String>, Vec<Vec<TextRun>>, Vec<String>
                 }
                 b"blip" => {
                     if let Some(id) = attribute(&element, b"embed")? {
-                        relation_ids.push(id);
+                        relation_ids.push(id.clone());
+                        if let Some(shape) = shape.as_mut() {
+                            shape.relation_id = Some(id);
+                        } else {
+                            shapes.push(ShapeBuilder {
+                                relation_id: Some(id),
+                                ..Default::default()
+                            });
+                        }
                     }
                 }
                 b"br" => {
@@ -173,6 +300,7 @@ fn parse_slide(xml: &str) -> Result<(Vec<String>, Vec<Vec<TextRun>>, Vec<String>
                 _ => {}
             },
             Ok(Event::Empty(element)) => match local_name(element.name().as_ref()) {
+                b"off" | b"ext" if in_transform => apply_shape_position(&element, shape.as_mut())?,
                 b"rPr" | b"srgbClr" | b"schemeClr" | b"latin"
                     if in_rpr || local_name(element.name().as_ref()) == b"rPr" =>
                 {
@@ -180,7 +308,15 @@ fn parse_slide(xml: &str) -> Result<(Vec<String>, Vec<Vec<TextRun>>, Vec<String>
                 }
                 b"blip" => {
                     if let Some(id) = attribute(&element, b"embed")? {
-                        relation_ids.push(id);
+                        relation_ids.push(id.clone());
+                        if let Some(shape) = shape.as_mut() {
+                            shape.relation_id = Some(id);
+                        } else {
+                            shapes.push(ShapeBuilder {
+                                relation_id: Some(id),
+                                ..Default::default()
+                            });
+                        }
                     }
                 }
                 b"br" => {
@@ -212,6 +348,14 @@ fn parse_slide(xml: &str) -> Result<(Vec<String>, Vec<Vec<TextRun>>, Vec<String>
                 }
             }
             Ok(Event::End(element)) => match local_name(element.name().as_ref()) {
+                b"xfrm" => in_transform = false,
+                b"sp" | b"pic" | b"graphicFrame" => {
+                    if let Some(shape) = shape.take() {
+                        if !shape.paragraphs.is_empty() || shape.relation_id.is_some() {
+                            shapes.push(shape);
+                        }
+                    }
+                }
                 b"t" => in_text = false,
                 b"rPr" => in_rpr = false,
                 b"p" => {
@@ -226,7 +370,15 @@ fn parse_slide(xml: &str) -> Result<(Vec<String>, Vec<Vec<TextRun>>, Vec<String>
                         let text: String = runs.iter().map(|run| run.text.as_str()).collect();
                         if !text.is_empty() {
                             paragraphs.push(text);
-                            styled_paragraphs.push(runs);
+                            styled_paragraphs.push(runs.clone());
+                            if let Some(shape) = shape.as_mut() {
+                                shape.paragraphs.push(runs);
+                            } else {
+                                shapes.push(ShapeBuilder {
+                                    paragraphs: vec![runs],
+                                    ..Default::default()
+                                });
+                            }
                         }
                     }
                 }
@@ -237,7 +389,27 @@ fn parse_slide(xml: &str) -> Result<(Vec<String>, Vec<Vec<TextRun>>, Vec<String>
             _ => {}
         }
     }
-    Ok((paragraphs, styled_paragraphs, relation_ids))
+    Ok((paragraphs, styled_paragraphs, relation_ids, shapes))
+}
+
+fn apply_shape_position(
+    element: &BytesStart<'_>,
+    shape: Option<&mut ShapeBuilder>,
+) -> Result<(), String> {
+    if let Some(shape) = shape {
+        match local_name(element.name().as_ref()) {
+            b"off" => {
+                shape.x = attribute(element, b"x")?.and_then(|value| value.parse().ok());
+                shape.y = attribute(element, b"y")?.and_then(|value| value.parse().ok());
+            }
+            b"ext" => {
+                shape.cx = attribute(element, b"cx")?.and_then(|value| value.parse().ok());
+                shape.cy = attribute(element, b"cy")?.and_then(|value| value.parse().ok());
+            }
+            _ => {}
+        }
+    }
+    Ok(())
 }
 
 fn apply_run_property(element: &BytesStart<'_>, style: &mut TextStyle) -> Result<(), String> {
@@ -279,7 +451,7 @@ fn scheme_color(name: &str) -> Option<[u8; 3]> {
     }
 }
 
-fn parse_media_relations(xml: &str, ids: &[String]) -> Result<Vec<String>, String> {
+fn parse_media_relations(xml: &str, ids: &[String]) -> Result<Vec<(String, String)>, String> {
     let mut reader = Reader::from_str(xml);
     let mut paths = Vec::new();
     loop {
@@ -294,9 +466,7 @@ fn parse_media_relations(xml: &str, ids: &[String]) -> Result<Vec<String>, Strin
                     if ids.contains(&id) && mode.as_deref() != Some("External") {
                         if let Some(name) = target.rsplit('/').next() {
                             let path = format!("ppt/media/{name}");
-                            if !paths.contains(&path) {
-                                paths.push(path);
-                            }
+                            paths.push((id, path));
                         }
                     }
                 }
@@ -320,13 +490,50 @@ mod tests {
     #[test]
     fn parses_run_style_and_scheme_color() {
         let xml = r#"<p:sld><a:p><a:r><a:rPr b="1" i="1" u="sng" sz="2400"><a:solidFill><a:srgbClr val="AABBCC"/></a:solidFill></a:rPr><a:t>Hello</a:t></a:r><a:r><a:rPr><a:solidFill><a:schemeClr val="accent1"/></a:solidFill></a:rPr><a:t> world</a:t></a:r></a:p></p:sld>"#;
-        let (paragraphs, styled, _) = parse_slide(xml).unwrap();
+        let (paragraphs, styled, _, _) = parse_slide(xml).unwrap();
         assert_eq!(paragraphs, ["Hello world"]);
         let first = &styled[0][0].style;
         assert!(first.bold && first.italic && first.underline);
         assert_eq!(first.size, Some(24.0));
         assert_eq!(first.color, Some([170, 187, 204]));
         assert_eq!(styled[0][1].style.color, Some([68, 114, 196]));
+    }
+
+    #[test]
+    fn reads_slide_and_shape_geometry() {
+        assert_eq!(
+            parse_slide_size(
+                r#"<p:presentation><p:sldSz cx="12192000" cy="6858000"/></p:presentation>"#
+            )
+            .unwrap(),
+            Some(SlideSize {
+                cx: 12_192_000,
+                cy: 6_858_000
+            })
+        );
+        let xml = r#"<p:sld><p:cSld><p:spTree><p:sp><p:spPr><a:xfrm><a:off x="914400" y="1828800"/><a:ext cx="3657600" cy="914400"/></a:xfrm></p:spPr><p:txBody><a:p><a:r><a:t>Wide text</a:t></a:r></a:p></p:txBody></p:sp><p:pic><p:spPr><a:xfrm><a:off x="4572000" y="1828800"/><a:ext cx="1828800" cy="1828800"/></a:xfrm></p:spPr><p:blipFill><a:blip r:embed="rId1"/></p:blipFill></p:pic></p:spTree></p:cSld></p:sld>"#;
+        let (paragraphs, _, ids, shapes) = parse_slide(xml).unwrap();
+        assert_eq!(paragraphs, ["Wide text"]);
+        assert_eq!(ids, ["rId1"]);
+        assert_eq!(
+            shapes[0].bounds(),
+            Some(ShapeBounds {
+                x: 914_400,
+                y: 1_828_800,
+                cx: 3_657_600,
+                cy: 914_400
+            })
+        );
+        assert_eq!(
+            shapes[1].bounds(),
+            Some(ShapeBounds {
+                x: 4_572_000,
+                y: 1_828_800,
+                cx: 1_828_800,
+                cy: 1_828_800
+            })
+        );
+        assert_eq!(shapes[1].relation_id.as_deref(), Some("rId1"));
     }
 
     #[test]
@@ -356,6 +563,10 @@ mod tests {
         assert_eq!(
             presentation.slides[0].media_paths,
             ["ppt/media/picture.png"]
+        );
+        assert_eq!(
+            presentation.slides[0].shapes[1].media_path.as_deref(),
+            Some("ppt/media/picture.png")
         );
         assert_eq!(presentation.media[0].bytes.as_ref(), b"image bytes");
         let suffix = SystemTime::now()

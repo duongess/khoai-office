@@ -165,67 +165,78 @@ fn show_spreadsheet(
     });
     let columns = sheet.column_count.max(1);
     let height = (ui.available_height() - 44.0).max(120.0);
-    ui.allocate_ui_with_layout(
-        egui::vec2(ui.available_width(), height),
-        egui::Layout::top_down(egui::Align::LEFT),
-        |ui| {
-            egui::ScrollArea::horizontal()
-                .id_salt("sheet_horizontal")
-                .show(ui, |ui| {
-                    TableBuilder::new(ui)
-                        .striped(true)
-                        .resizable(true)
-                        .max_scroll_height(height)
-                        .min_scrolled_height(height)
-                        .auto_shrink([false, false])
-                        .column(Column::initial(54.0).resizable(false))
-                        .columns(Column::initial(160.0).resizable(true), columns)
-                        .header(26.0, |mut header| {
-                            header.col(|ui| {
-                                ui.strong("");
-                            });
-                            for column in 0..columns {
+    ui.scope(|ui| {
+        *ui.visuals_mut() = egui::Visuals::light();
+        ui.allocate_ui_with_layout(
+            egui::vec2(ui.available_width(), height),
+            egui::Layout::top_down(egui::Align::LEFT),
+            |ui| {
+                ui.painter()
+                    .rect_filled(ui.max_rect(), 0.0, egui::Color32::WHITE);
+                egui::ScrollArea::horizontal()
+                    .id_salt("sheet_horizontal")
+                    .show(ui, |ui| {
+                        TableBuilder::new(ui)
+                            .striped(true)
+                            .resizable(true)
+                            .max_scroll_height(height)
+                            .min_scrolled_height(height)
+                            .auto_shrink([false, false])
+                            .column(Column::initial(54.0).resizable(false))
+                            .columns(Column::initial(160.0).resizable(true), columns)
+                            .header(26.0, |mut header| {
                                 header.col(|ui| {
-                                    ui.strong(column_label(column));
-                                });
-                            }
-                        })
-                        .body(|body| {
-                            body.rows(26.0, row_count, |mut row| {
-                                let index = if query.is_empty() {
-                                    row.index()
-                                } else {
-                                    state.filtered_rows[row.index()]
-                                };
-                                row.col(|ui| {
-                                    ui.strong((index + 1).to_string());
+                                    sheet_grid_border(ui);
+                                    ui.strong("");
                                 });
                                 for column in 0..columns {
-                                    row.col(|ui| {
-                                        let style = sheet.styles.get(&(index, column));
-                                        if let Some(fill) = style.and_then(|style| style.bg_color) {
-                                            ui.painter().rect_filled(
-                                                ui.max_rect(),
-                                                0.0,
-                                                color(fill),
-                                            );
-                                        }
-                                        let text = sheet.rows[index]
-                                            .get(column)
-                                            .map(String::as_str)
-                                            .unwrap_or("");
-                                        let default = ui.visuals().text_color();
-                                        let rich = style
-                                            .map(|style| cell_text(text, style, default))
-                                            .unwrap_or_else(|| egui::RichText::new(text));
-                                        ui.add(egui::Label::new(rich).selectable(true));
+                                    header.col(|ui| {
+                                        sheet_grid_border(ui);
+                                        ui.strong(column_label(column));
                                     });
                                 }
+                            })
+                            .body(|body| {
+                                body.rows(26.0, row_count, |mut row| {
+                                    let index = if query.is_empty() {
+                                        row.index()
+                                    } else {
+                                        state.filtered_rows[row.index()]
+                                    };
+                                    row.col(|ui| {
+                                        sheet_grid_border(ui);
+                                        ui.strong((index + 1).to_string());
+                                    });
+                                    for column in 0..columns {
+                                        row.col(|ui| {
+                                            let style = sheet.styles.get(&(index, column));
+                                            if let Some(fill) =
+                                                style.and_then(|style| style.bg_color)
+                                            {
+                                                ui.painter().rect_filled(
+                                                    ui.max_rect(),
+                                                    0.0,
+                                                    color(fill),
+                                                );
+                                            }
+                                            sheet_grid_border(ui);
+                                            let text = sheet.rows[index]
+                                                .get(column)
+                                                .map(String::as_str)
+                                                .unwrap_or("");
+                                            let default = egui::Color32::from_gray(30);
+                                            let rich = style
+                                                .map(|style| cell_text(text, style, default))
+                                                .unwrap_or_else(|| egui::RichText::new(text));
+                                            ui.add(egui::Label::new(rich).selectable(true));
+                                        });
+                                    }
+                                });
                             });
-                        });
-                });
-        },
-    );
+                    });
+            },
+        );
+    });
     ui.separator();
     ui.horizontal_wrapped(|ui| {
         for (index, sheet) in spreadsheet.sheets.iter().enumerate() {
@@ -233,6 +244,15 @@ fn show_spreadsheet(
         }
     });
     export
+}
+
+fn sheet_grid_border(ui: &egui::Ui) {
+    ui.painter().rect_stroke(
+        ui.max_rect(),
+        0.0,
+        egui::Stroke::new(0.5_f32, egui::Color32::from_gray(216)),
+        egui::StrokeKind::Inside,
+    );
 }
 
 fn styled_job(
@@ -327,7 +347,8 @@ fn show_document(ui: &mut egui::Ui, document: &core::docx::TextDocument, state: 
                                 ui.add_space(10.0);
                             }
                             StyledBlock::List(paragraph) => {
-                                ui.indent(ui.next_auto_id(), |ui| {
+                                ui.horizontal_top(|ui| {
+                                    ui.add_space(18.0);
                                     show_paragraph(
                                         ui,
                                         paragraph,
@@ -374,6 +395,43 @@ fn block_matches(block: &Block, query: &str) -> bool {
             .iter()
             .flatten()
             .any(|cell| cell.to_lowercase().contains(query)),
+    }
+}
+
+fn slide_shape_rect(
+    canvas: egui::Rect,
+    slide_size: core::pptx::SlideSize,
+    bounds: core::pptx::ShapeBounds,
+) -> Option<egui::Rect> {
+    if slide_size.cx <= 0 || slide_size.cy <= 0 || bounds.cx <= 0 || bounds.cy <= 0 {
+        return None;
+    }
+    let x = canvas.left() + canvas.width() * bounds.x as f32 / slide_size.cx as f32;
+    let y = canvas.top() + canvas.height() * bounds.y as f32 / slide_size.cy as f32;
+    let width = canvas.width() * bounds.cx as f32 / slide_size.cx as f32;
+    let height = canvas.height() * bounds.cy as f32 / slide_size.cy as f32;
+    Some(egui::Rect::from_min_size(egui::pos2(x, y), egui::vec2(width, height)).intersect(canvas))
+}
+
+fn show_slide_media(
+    ui: &mut egui::Ui,
+    rect: egui::Rect,
+    path: &str,
+    media: Option<&core::pptx::MediaFile>,
+) {
+    if let Some(media) = media.filter(|_| is_previewable_image(path)) {
+        ui.put(
+            rect,
+            egui::Image::from_bytes(media.preview_uri.clone(), media.bytes.clone())
+                .fit_to_exact_size(rect.size()),
+        );
+    } else {
+        ui.painter()
+            .rect_filled(rect, 0.0, egui::Color32::from_gray(235));
+        ui.put(
+            rect,
+            egui::Label::new(path.rsplit('/').next().unwrap_or(path)),
+        );
     }
 }
 
@@ -438,41 +496,105 @@ fn show_presentation(
                 let slide = &presentation.slides[state.selected_slide];
                 let width = ui.available_width().min(960.0).max(360.0);
                 let height = width * 9.0 / 16.0;
-                egui::Frame::new()
-                    .fill(egui::Color32::WHITE)
-                    .stroke(egui::Stroke::new(1.0_f32, egui::Color32::from_gray(180)))
-                    .inner_margin(egui::Margin::same(24))
-                    .show(ui, |ui| {
-                        ui.set_min_size(egui::vec2(width - 48.0, height - 48.0));
-                        ui.set_max_width(width - 48.0);
-                        for runs in &slide.styled_paragraphs {
-                            let job = styled_job(
+                let (canvas, _) =
+                    ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::hover());
+                ui.painter().rect_filled(canvas, 0.0, egui::Color32::WHITE);
+                ui.painter().rect_stroke(
+                    canvas,
+                    0.0,
+                    egui::Stroke::new(1.0_f32, egui::Color32::from_gray(180)),
+                    egui::StrokeKind::Inside,
+                );
+                if slide.shapes.is_empty() {
+                    let rect = canvas.shrink(18.0);
+                    let mut text_ui = ui.new_child(
+                        egui::UiBuilder::new()
+                            .max_rect(rect)
+                            .layout(egui::Layout::top_down(egui::Align::LEFT)),
+                    );
+                    text_ui.set_clip_rect(rect);
+                    for runs in &slide.styled_paragraphs {
+                        text_ui.add(
+                            egui::Label::new(styled_job(
                                 runs,
                                 TextAlign::Left,
-                                24.0,
+                                24.0 * width / 960.0,
                                 egui::Color32::BLACK,
                                 false,
-                            );
-                            ui.add(egui::Label::new(job).selectable(true).wrap());
-                            ui.add_space(10.0);
+                            ))
+                            .selectable(true)
+                            .wrap(),
+                        );
+                    }
+                }
+                let mut fallback_y = canvas.top() + 18.0;
+                for (index, shape) in slide.shapes.iter().enumerate() {
+                    let fallback_height = if shape.media_path.is_some() {
+                        160.0 * width / 960.0
+                    } else {
+                        (shape.paragraphs.len().max(1) as f32 * 36.0 * width / 960.0).max(24.0)
+                    };
+                    let rect = if let Some(bounds) = shape.bounds {
+                        slide_shape_rect(canvas, presentation.slide_size, bounds)
+                    } else {
+                        let rect = egui::Rect::from_min_size(
+                            egui::pos2(canvas.left(), fallback_y),
+                            egui::vec2(width, fallback_height),
+                        );
+                        fallback_y += fallback_height + 8.0;
+                        Some(rect.intersect(canvas))
+                    };
+                    let Some(rect) = rect.filter(|rect| rect.width() > 2.0 && rect.height() > 2.0)
+                    else {
+                        continue;
+                    };
+                    if let Some(path) = &shape.media_path {
+                        show_slide_media(
+                            ui,
+                            rect,
+                            path,
+                            presentation.media.iter().find(|media| &media.path == path),
+                        );
+                    }
+                    let mut shape_ui = ui.new_child(
+                        egui::UiBuilder::new()
+                            .id_salt(index)
+                            .max_rect(rect)
+                            .layout(egui::Layout::top_down(egui::Align::LEFT)),
+                    );
+                    shape_ui.set_clip_rect(rect);
+                    let text_scale = width / 960.0;
+                    for runs in &shape.paragraphs {
+                        let mut job =
+                            styled_job(runs, TextAlign::Left, 24.0, egui::Color32::BLACK, false);
+                        for section in &mut job.sections {
+                            section.format.font_id.size =
+                                (section.format.font_id.size * text_scale).max(6.0);
                         }
-                        for path in &slide.media_paths {
-                            if let Some(media) =
-                                presentation.media.iter().find(|media| &media.path == path)
-                            {
-                                ui.label(path.rsplit('/').next().unwrap_or(path));
-                                if is_previewable_image(path) {
-                                    ui.add(
-                                        egui::Image::from_bytes(
-                                            media.preview_uri.clone(),
-                                            media.bytes.clone(),
-                                        )
-                                        .max_width((width - 48.0).min(640.0)),
-                                    );
-                                }
-                            }
-                        }
-                    });
+                        shape_ui.add(egui::Label::new(job).selectable(true).wrap());
+                    }
+                }
+                for path in slide.media_paths.iter().filter(|path| {
+                    !slide
+                        .shapes
+                        .iter()
+                        .any(|shape| shape.media_path.as_ref() == Some(*path))
+                }) {
+                    let rect = egui::Rect::from_min_size(
+                        egui::pos2(canvas.left(), fallback_y),
+                        egui::vec2(width, 160.0 * width / 960.0),
+                    )
+                    .intersect(canvas);
+                    fallback_y = rect.bottom() + 8.0;
+                    if rect.width() > 2.0 && rect.height() > 2.0 {
+                        show_slide_media(
+                            ui,
+                            rect,
+                            path,
+                            presentation.media.iter().find(|media| &media.path == path),
+                        );
+                    }
+                }
                 ui.collapsing(
                     format!("Embedded media ({})", presentation.media.len()),
                     |ui| {
@@ -508,5 +630,26 @@ mod tests {
         assert_eq!(column_label(25), "Z");
         assert_eq!(column_label(26), "AA");
         assert_eq!(column_label(701), "ZZ");
+    }
+
+    #[test]
+    fn slide_shape_uses_both_slide_axes() {
+        let canvas = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(960.0, 540.0));
+        let rect = slide_shape_rect(
+            canvas,
+            core::pptx::SlideSize {
+                cx: 12_192_000,
+                cy: 6_858_000,
+            },
+            core::pptx::ShapeBounds {
+                x: 3_048_000,
+                y: 1_714_500,
+                cx: 6_096_000,
+                cy: 3_429_000,
+            },
+        )
+        .unwrap();
+        assert_eq!(rect.min, egui::pos2(240.0, 135.0));
+        assert_eq!(rect.size(), egui::vec2(480.0, 270.0));
     }
 }
